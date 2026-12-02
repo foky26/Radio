@@ -1,0 +1,909 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Control de radio ATS25</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #070d16;
+  --panel: #0d1927;
+  --panel2: #12243a;
+  --line: #1f3550;
+  --text: #d7ecff;
+  --dim: #6f8aa6;
+  --cyan: #00bee6;
+  --green: #00e68c;
+  --amber: #ffc400;
+  --red: #ff5d6c;
+  --seg-off: #1a2230;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, "Segoe UI", Roboto, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button {
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 7px 12px; cursor: pointer;
+  min-height: 36px; transition: background .12s, border-color .12s;
+}
+button:hover:not(:disabled) { background: #183252; border-color: var(--cyan); }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+button:disabled { opacity: .38; cursor: not-allowed; }
+button.on { background: #0a4a62; border-color: var(--cyan); color: #fff; }
+button.go { background: #0a5a3f; border-color: var(--green); }
+button.stop { background: #5a1c26; border-color: var(--red); }
+input[type=text], input[type=number], select {
+  background: #08111c; border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; min-height: 36px;
+}
+.wrap { max-width: 1180px; margin: 0 auto; padding: 14px; }
+header.top { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 6px 0 14px; border-bottom: 1px solid var(--line); }
+header.top h1 { font-size: 18px; margin: 0 auto 0 0; font-weight: 600; letter-spacing: .01em; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--red); display: inline-block; margin-right: 6px; }
+.dot.ok { background: var(--green); }
+.dot.wait { background: var(--amber); }
+#connState { color: var(--dim); }
+.grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 18px; margin-top: 16px; }
+@media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+section { border-top: 1px solid var(--line); padding: 14px 0 6px; }
+section:first-child { border-top: 0; padding-top: 0; }
+section.dial:first-child { border-top: 1px solid var(--line); padding-top: 16px; }
+h2 { font-size: 14px; margin: 0 0 10px; color: var(--dim); font-weight: 600; }
+
+section.dial { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px 14px; }
+.dial-row { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+#segs { height: 74px; display: flex; gap: 6px; align-items: flex-end; }
+#segs svg { height: 100%; width: auto; }
+.unit { color: var(--amber); font-size: 20px; padding-bottom: 6px; }
+.badges { display: flex; gap: 8px; margin-left: auto; align-items: center; flex-wrap: wrap; }
+.badge { border: 1px solid var(--line); border-radius: 5px; padding: 3px 10px; background: #08111c; font-variant-numeric: tabular-nums; }
+.badge.hi { border-color: var(--cyan); color: var(--cyan); }
+.badge.st { border-color: var(--green); color: var(--green); }
+.meter { margin-top: 14px; display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; align-items: center; }
+.bar { height: 14px; border-radius: 3px; background: #08111c; border: 1px solid var(--line); overflow: hidden; position: relative; }
+.bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--cyan), var(--green) 70%, var(--amber)); transition: width .25s; }
+.meter small { color: var(--dim); font-variant-numeric: tabular-nums; }
+.tune { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tune input { width: 130px; }
+.seek-row { display:flex; justify-content:flex-end; gap:8px; margin-top:8px; }
+.seek-row button { min-width:118px; }
+.rds-display { margin-top:12px; padding-top:10px; border-top:1px solid var(--line); }
+.rds-display .rds-top { margin-top:0; }
+.rds-display .rds-msg { min-height:2.4em; }
+.note { margin-top: 10px; color: var(--amber); display: none; }
+.note.show { display: block; }
+
+.bands { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.bands button { min-width: 54px; padding: 6px 8px; }
+.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+.row label { color: var(--dim); min-width: 74px; }
+.vol { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+.vol input[type=range] { flex: 1; accent-color: var(--cyan); }
+.vol output { width: 28px; text-align: right; font-variant-numeric: tabular-nums; }
+
+.hint { color: var(--dim); font-size: 13px; }
+.banner { display: none; margin-top: 14px; padding: 10px 14px; border: 1px solid var(--amber); border-radius: 8px; background: #2a2210; align-items: center; gap: 12px; flex-wrap: wrap; }
+.banner.show { display: flex; }
+.banner span { flex: 1; min-width: 220px; }
+.wifi-status { display: flex; align-items: center; gap: 4px; margin: 6px 0 2px; overflow-wrap: anywhere; }
+.wifi-form { display: grid; gap: 8px; margin: 10px 0; }
+.wifi-form input[type=text], .wifi-form input[type=password] { width: 100%; }
+.chk { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; margin: 6px 0; }
+.chk input { accent-color: var(--cyan); }
+.wifi-list { list-style: none; margin: 8px 0; padding: 0; max-height: 200px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.wifi-list:empty { display: none; }
+.wifi-list li { padding: 0; border-bottom: 1px solid var(--line); }
+.wifi-list li:last-child { border-bottom: 0; }
+.wifi-list button { width: 100%; text-align: left; border: 0; border-radius: 0; background: transparent; display: flex; gap: 10px; align-items: center; }
+.wifi-list button:hover:not(:disabled) { background: #183252; }
+.wifi-list .bars { font-family: ui-monospace, Consolas, monospace; color: var(--cyan); letter-spacing: -1px; }
+.wifi-list .name { flex: 1; overflow-wrap: anywhere; }
+.wifi-list .sec { color: var(--dim); font-size: 12px; }
+.rds-top { display: flex; align-items: baseline; gap: 14px; margin: 4px 0 6px; }
+.rds-ps { font: 600 22px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .14em; color: var(--amber); }
+.rds-time { color: var(--dim); font-variant-numeric: tabular-nums; }
+.rds-msg { min-height: 2.9em; padding: 8px 10px; background: #08111c; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
+.rds-msg.empty { color: var(--dim); }
+.hist { margin: 8px 0 0; padding-left: 20px; max-height: 190px; overflow: auto; color: var(--dim); font-size: 13px; }
+.hist li { margin-bottom: 4px; }
+.hist b { color: var(--text); font-weight: 500; }
+#term {
+  background: #050a11; border: 1px solid var(--line); border-radius: 8px; padding: 10px; height: 230px; overflow: auto;
+  font: 14px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; word-break: break-all; margin: 8px 0;
+}
+#log { height: 150px; font-size: 12px; color: var(--dim); }
+details { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+summary { cursor: pointer; color: var(--dim); }
+.toast {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #3a1a22; border: 1px solid var(--red);
+  border-radius: 8px; padding: 8px 16px; display: none; z-index: 9;
+}
+.toast.show { display: block; }
+.warn { background: #2a2210; border: 1px solid var(--amber); border-radius: 8px; padding: 10px 14px; margin-top: 14px; display: none; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1>Control de radio ATS25</h1>
+    <span><span class="dot" id="dot"></span><span id="connState">Desconectado</span></span>
+    <button id="btnConnect" class="go">Conectar</button>
+    <button id="btnDemo" title="Probar la página sin radio">Demo</button>
+  </header>
+  <div class="banner" id="wifiBanner" role="status">
+    <span id="wifiBannerText">Menú WiFi abierto en la radio. Las operaciones sobre la radio están bloqueadas hasta que lo cierres.</span>
+    <button id="wifiBannerClose">Cerrar menú WiFi</button>
+  </div>
+  <div class="warn" id="noSerial">Este navegador no admite Web Serial. Usa Chrome o Edge de escritorio, o prueba el modo Demo.</div>
+
+  <div class="grid">
+    <main>
+      <section class="dial" aria-label="Sintonía">
+        <div class="dial-row">
+          <div id="segs" role="img" aria-label="Frecuencia"></div>
+          <div class="unit" id="unit">kHz</div>
+          <div class="badges">
+            <span class="badge hi" id="bMode">--</span>
+            <span class="badge" id="bBand">--</span>
+            <span class="badge st" id="bStereo" hidden>STEREO</span>
+          </div>
+        </div>
+        <div class="meter">
+          <div class="bar" title="Intensidad de señal"><i id="rssiBar"></i></div>
+          <small id="rssiTxt">RSSI -- dBµV · SNR -- dB</small>
+        </div>
+        <div class="tune">
+          <button id="tm10" title="Bajar 10 pasos">«</button>
+          <button id="tm1" title="Bajar un paso">‹</button>
+          <button id="tp1" title="Subir un paso">›</button>
+          <button id="tp10" title="Subir 10 pasos">»</button>
+          <input type="text" id="freqIn" inputmode="decimal" placeholder="Ej.: 7074.25 · 98.5 MHz" aria-label="Frecuencia">
+          <button id="btnGo">Ir</button>
+          <span id="stepTxt" style="color:var(--dim)"></span>
+        </div>
+        <div class="seek-row">
+          <button id="btnSearchDown" title="Buscar la siguiente emisora hacia abajo">SEARCH DOWN</button>
+          <button id="btnSearchUp" title="Buscar la siguiente emisora hacia arriba">SEARCH UP</button>
+        </div>
+        <div class="note" id="busyNote">Hay un menú abierto en la radio: ciérralo para poder sintonizar desde aquí.</div>
+      </section>
+
+      <section class="rds-display" aria-label="Información RDS">
+        <div class="rds-top"><span class="rds-ps" id="rdsPs">--------</span><span class="rds-time" id="rdsTime"></span></div>
+        <div class="rds-msg empty" id="rdsMsg" aria-live="polite">Sin mensaje</div>
+      </section>
+
+      <section aria-label="Bandas">
+        <h2>Bandas de radiodifusión</h2>
+        <div class="bands" id="bandsBC"></div>
+        <h2>Radioaficionados</h2>
+        <div class="bands" id="bandsHAM"></div>
+      </section>
+    </main>
+
+    <aside>
+      <section aria-label="Receptor">
+        <div class="vol">
+          <button id="btnMute">Silencio</button>
+          <input type="range" id="vol" min="0" max="63" value="0" aria-label="Volumen">
+          <output id="volOut">0</output>
+        </div>
+        <div class="row"><label>Modo</label><span id="modes"></span></div>
+        <div class="row"><label>Ancho banda</label><select id="bw"></select></div>
+        <div class="row"><label>Paso</label><select id="step"></select></div>
+        <div class="row"><label>AGC</label><button id="btnAgc">AGC</button></div>
+      </section>
+
+      <section aria-label="RDS">
+        <h2>RDS (solo FM)</h2>
+        <div class="row"><button id="btnRds">RDS</button><span id="rdsHint" class="hint"></span></div>
+      </section>
+
+      <section aria-label="Decodificadores">
+        <details id="decoderPanel">
+          <summary>DECODERS · RTTY / CW</summary>
+        <div class="row">
+          <button id="decRtty">RTTY</button>
+          <button id="decCw">CW</button>
+          <button id="decStop" class="stop">Parar</button>
+          <span id="decInfo" style="color:var(--dim)"></span>
+        </div>
+        <div class="row" id="rowCw" hidden>
+          <label>Tono CW</label>
+          <button id="pm10">−10</button><input type="number" id="pitch" min="300" max="1500" step="10" style="width:90px"><button id="pp10">+10</button>
+          <button id="pSet">Aplicar</button>
+        </div>
+        <div class="row" id="rowRtty" hidden>
+          <label>Tono bajo</label>
+          <button id="lm10">−10</button><input type="number" id="low" min="330" max="2900" step="10" style="width:90px"><button id="lp10">+10</button>
+          <button id="lSet">Aplicar</button>
+        </div>
+        <div id="term" aria-live="polite"></div>
+        <div class="row">
+          <button id="termClear">Borrar</button>
+          <button id="termSave">Guardar .txt</button>
+        </div>
+        </details>
+      </section>
+
+      <section aria-label="WiFi">
+        <details id="wifiPanel">
+          <summary>WiFi <span id="wifiBadge" class="hint"></span></summary>
+          <div class="wifi-status"><span class="dot" id="wifiDot"></span><span id="wifiState">Sin datos de la radio</span></div>
+          <div class="hint" id="wifiSaved"></div>
+          <div class="row" style="margin-top:10px"><button id="wifiScan">Buscar redes</button><span id="wifiScanInfo" class="hint"></span></div>
+          <ul id="wifiList" class="wifi-list" aria-label="Redes encontradas"></ul>
+          <div class="wifi-form">
+            <input type="text" id="wifiSsid" placeholder="Nombre de la red (SSID)" maxlength="32" autocomplete="off" spellcheck="false" aria-label="SSID">
+            <input type="password" id="wifiPass" placeholder="Contraseña (vacía si la red es abierta)" maxlength="63" autocomplete="new-password" aria-label="Contraseña">
+            <label class="chk"><input type="checkbox" id="wifiShow"> Mostrar contraseña</label>
+            <div class="row" style="margin:0"><button id="wifiConnect" class="go">Conectar y guardar</button></div>
+          </div>
+          <div class="row">
+            <button id="wifiReconnect">Conectar a la guardada</button>
+            <button id="wifiDisconnect">Desconectar</button>
+            <button id="wifiForget" class="stop">Olvidar red</button>
+          </div>
+          <div class="row"><button id="wifiClose">Cerrar menú WiFi de la radio</button></div>
+          <label class="chk"><input type="checkbox" id="wifiAuto"> Conectar automáticamente al encender</label>
+          <p class="hint">Al buscar o conectar se abre el menú WiFi de la radio y las operaciones sobre la radio quedan bloqueadas hasta que lo cierres. La red y la contraseña se guardan en la memoria de la radio. La contraseña no se vuelve a mostrar ni se envía de vuelta a esta página.</p>
+        </details>
+      </section>
+
+      <details>
+        <summary>Consola serie (<span id="rxCount">0</span> bytes recibidos)</summary>
+        <pre id="log" style="background:#050a11;border:1px solid var(--line);border-radius:8px;padding:8px;overflow:auto;margin:8px 0"></pre>
+        <div class="row"><input type="text" id="raw" placeholder="Comando, p. ej. FREQ 7074" style="flex:1"><button id="rawSend">Enviar</button></div>
+      </details>
+    </aside>
+  </div>
+</div>
+<div class="toast" id="toast" role="alert"></div>
+
+<script>
+"use strict";
+
+// ---------------------------------------------------------------- constants (they match the ids in key.h of the sketch)
+const BANDS_BC  = ["FM","LW","MW","120M","90M","75M","49M","41M","31M","25M","22M","19M","17M","15M","13M","11M","CB","SW"];
+const BANDS_HAM = ["800M","630M","160M","80M","60M","40M","30M","20M","16M","14M","12M","10M"];
+const BW = {
+  AM:  [[0,"6.0 kHz"],[1,"4.0 kHz"],[2,"3.0 kHz"],[3,"2.0 kHz"],[4,"1.0 kHz"],[5,"1.8 kHz"],[6,"2.5 kHz"]],
+  FM:  [[0,"Auto"],[1,"110 kHz"],[2,"84 kHz"],[3,"60 kHz"],[4,"40 kHz"]],
+  SSB: [[4,"0.5 kHz"],[5,"1.0 kHz"],[0,"1.2 kHz"],[1,"2.2 kHz"],[2,"3.0 kHz"],[3,"4.0 kHz"]]
+};
+const STEPS = {
+  AM:  [[1,"1 kHz"],[5,"5 kHz"],[9,"9 kHz"],[10,"10 kHz"]],
+  FM:  [[1,"10 kHz"],[10,"100 kHz"]],
+  SSB: [[1000,"1 kHz"],[100,"100 Hz"],[10,"10 Hz"]]       // value = step in Hz (the three steps of the radio)
+};
+const MODES = ["AM","LSB","USB","CW"];
+const BAUD = 115200;           // same speed as Serial.begin() in the sketch
+
+// ---------------------------------------------------------------- state
+let st = {};                 // last status received from the radio
+let port = null, reader = null, writer = null, demo = null;
+let connected = false, helloOk = false, rxBuf = "", helloTimer = null, lastRx = 0, silent = false, rxBytes = 0;
+const $ = id => document.getElementById(id);
+
+// ---------------------------------------------------------------- seven-segment frequency display
+const SEG = {
+  "0":"abcdef","1":"bc","2":"abdeg","3":"abcdg","4":"bcfg","5":"acdfg","6":"acdefg","7":"abc","8":"abcdefg","9":"abcdfg","-":"g"," ":""
+};
+const SEG_POLY = {
+  a:"7,3 33,3 29,8 11,8", b:"35,5 35,31 30,27 30,10", c:"35,37 35,63 30,58 30,41", d:"7,65 33,65 29,60 11,60",
+  e:"5,37 5,63 10,58 10,41", f:"5,5 5,31 10,27 10,10", g:"8,34 32,34 28,30 12,30 28,38 12,38"
+};
+function digitSvg(ch, lit) {
+  const on = SEG[ch] || "";
+  let p = "";
+  for (const k of "abcdefg") {
+    const fill = lit ? (on.includes(k) ? "var(--amber)" : "var(--seg-off)") : "var(--seg-off)";
+    p += `<polygon points="${SEG_POLY[k]}" fill="${fill}"/>`;
+  }
+  return `<svg viewBox="0 0 40 68" aria-hidden="true">${p}</svg>`;
+}
+function dotSvg(lit) {
+  return `<svg viewBox="0 0 12 68" style="width:auto" aria-hidden="true"><circle cx="6" cy="62" r="4" fill="${lit ? "var(--amber)" : "var(--seg-off)"}"/></svg>`;
+}
+function renderFreq(text) {            // text like "7074" or "98.50", right aligned in 5 digit cells
+  const chars = text.split("");
+  while (chars.filter(c => c !== ".").length < 5) chars.unshift(" ");
+  let html = "";
+  for (const c of chars) html += c === "." ? dotSvg(true) : digitSvg(c, true);
+  $("segs").innerHTML = html;
+  $("segs").setAttribute("aria-label", "Frecuencia " + text);
+}
+function isSsb(m) { return m === "LSB" || m === "USB" || m === "CW"; }
+function curHz(s) {                       // exact frequency in Hz (older sketches only send f in kHz)
+  const hz = Number(s.hz);
+  return Number.isFinite(hz) && s.hz !== undefined ? hz : Number(s.f) * 1000;
+}
+function formatFreq(s) {
+  const hz = curHz(s);
+  if (s.m === "FM") return { text: (hz / 1e6).toFixed(2), unit: "MHz" };
+  if (isSsb(s.m)) return { text: (hz / 1000).toFixed(2), unit: "kHz" };
+  return { text: String(Math.round(hz / 1000)), unit: "kHz" };
+}
+
+// ---------------------------------------------------------------- protocol
+function parseStatus(line) {           // "@S f=7074 m=LSB ..." -> object
+  const o = {};
+  for (const tok of line.slice(3).trim().split(/\s+/)) {
+    const i = tok.indexOf("=");
+    if (i > 0) o[tok.slice(0, i)] = tok.slice(i + 1);
+  }
+  return o;
+}
+function unescapeText(t) {
+  return t.replace(/\\(n|\\)/g, (m, c) => c === "n" ? "\n" : "\\");
+}
+function logLine(prefix, text) {
+  const el = $("log");
+  el.textContent += prefix + text + "\n";
+  if (el.textContent.length > 20000) el.textContent = el.textContent.slice(-12000);
+  el.scrollTop = el.scrollHeight;
+}
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.remove("show"), 3200);
+}
+// ---------------------------------------------------------------- WiFi (saved by the radio in its flash)
+let wifi = null, wifiScanning = false, wifiNets = [], wifiPending = false, wifiPendingTimer = null, wifiScanTimer = null;
+const WIFI_UI = { scan: "buscando redes", list: "lista de redes", password: "esperando la contraseña", connecting: "conectando", connected: "conectada" };
+function wifiAsk(cmd, what) {                      // every WiFi order shows a visible "waiting for the radio" state with a time limit
+  wifiPending = true; renderWifi();
+  clearTimeout(wifiPendingTimer);
+  wifiPendingTimer = setTimeout(() => {
+    if (!wifiPending) return;
+    wifiPending = false; wifiScanning = false; renderWifi();
+    toast("La radio no responde a la orden WiFi. ¿Tiene cargada la versión del sketch con el control WiFi?");
+  }, 8000);
+  send(cmd);
+}
+function wifiAnswered() { wifiPending = false; clearTimeout(wifiPendingTimer); }
+const WIFI_FAIL = { notfound: "no se encuentra esa red", rejected: "contraseña incorrecta o conexión rechazada", timeout: "tiempo agotado" };
+function safeDecode(t) { try { return decodeURIComponent(t); } catch (e) { return t; } }
+function wifiStatus(text) {                       // "st=connected auto=1 saved=1 rssi=-48 ip=... ssid=... savedssid=... fail=none menu=0 ui=none"
+  wifiAnswered();
+  const o = {};
+  for (const tok of text.trim().split(/\s+/)) {
+    const i = tok.indexOf("=");
+    if (i > 0) o[tok.slice(0, i)] = tok.slice(i + 1);
+  }
+  o.ssid = safeDecode(o.ssid || ""); o.savedssid = safeDecode(o.savedssid || "");
+  wifi = o;
+  if (o.st === "connected") $("wifiPass").value = "";       // the password is already stored in the radio
+  renderWifi();
+}
+function wifiScanLine(text) {                     // "-50 1 Casa%20Wifi"  or  "END 3"  or  "FAIL"
+  wifiAnswered();
+  if (text.startsWith("END")) { wifiScanning = false; clearTimeout(wifiScanTimer); $("wifiScanInfo").textContent = wifiNets.length ? wifiNets.length + " redes" : "No se encontró ninguna red"; renderWifi(); return; }
+  if (text.startsWith("FAIL")) { wifiScanning = false; clearTimeout(wifiScanTimer); $("wifiScanInfo").textContent = "La búsqueda falló"; renderWifi(); return; }
+  const m = text.match(/^(-?\d+) ([01]) (.*)$/);
+  if (!m) return;
+  wifiNets.push({ rssi: Number(m[1]), secured: m[2] === "1", ssid: safeDecode(m[3]) });
+  renderWifiList();
+}
+function bars(rssi) { return rssi >= -55 ? "▂▄▆█" : rssi >= -67 ? "▂▄▆" : rssi >= -78 ? "▂▄" : "▂"; }
+function renderWifiList() {
+  const ul = $("wifiList");
+  ul.innerHTML = "";
+  for (const n of wifiNets) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    const bar = document.createElement("span"); bar.className = "bars"; bar.textContent = bars(n.rssi);
+    const name = document.createElement("span"); name.className = "name"; name.textContent = n.ssid;
+    const sec = document.createElement("span"); sec.className = "sec"; sec.textContent = (n.secured ? "protegida" : "abierta") + " · " + n.rssi + " dBm";
+    b.append(bar, name, sec);
+    b.onclick = () => { $("wifiSsid").value = n.ssid; $("wifiPass").focus(); };
+    li.appendChild(b); ul.appendChild(li);
+  }
+}
+function renderWifi() {
+  const w = wifi;
+  const decoder = Number(st.dec || 0) > 0;
+  const menu = st.wifim === "1" || (w && w.menu === "1");
+  const ui = w ? w.ui : "none";
+  let text = "Sin datos de la radio", kind = "off", badge = "";
+  if (w) {
+    if (w.st === "connected") { kind = "ok"; text = `Conectado a «${w.ssid}» · ${w.ip} · ${w.rssi} dBm`; badge = w.ip; }
+    else if (w.st === "connecting") { kind = "wait"; text = `Conectando a «${w.ssid}»…`; badge = "conectando"; }
+    else if (w.st === "failed") { text = "No se pudo conectar: " + (WIFI_FAIL[w.fail] || "error"); badge = "error"; }
+    else { text = "Sin conexión"; badge = "sin conexión"; }
+    $("wifiSaved").textContent = w.saved === "1"
+      ? `Red guardada: «${w.savedssid}» · conexión automática al encender: ${w.auto === "1" ? "sí" : "no"}`
+      : "Ninguna red guardada";
+    if (document.activeElement !== $("wifiAuto")) $("wifiAuto").checked = w.auto === "1";
+  }
+  if (wifiPending) { text = "Enviando la orden a la radio…"; kind = "wait"; }
+  $("wifiState").textContent = text;
+  $("wifiDot").className = "dot" + (kind === "ok" ? " ok" : kind === "wait" ? " wait" : "");
+  $("wifiBadge").textContent = badge ? "· " + badge : "";
+  // the WiFi screen of the radio owns the radio while it is open: the page says so and blocks the radio controls (render() does that through "busy")
+  $("wifiBanner").classList.toggle("show", !!menu);
+  $("wifiBannerText").textContent = "Menú WiFi abierto en la radio" + (WIFI_UI[ui] ? " (" + WIFI_UI[ui] + ")" : "") +
+    ". Las operaciones sobre la radio están bloqueadas hasta que lo cierres.";
+  if (menu && !$("wifiPanel").open) $("wifiPanel").open = true;
+  const ok = connected && helloOk || !!demo;
+  const connecting = (w && w.st === "connecting") || ui === "connecting";
+  const free = ok && !wifiPending && !connecting && !decoder;
+  $("wifiScan").disabled = !free || wifiScanning;
+  $("wifiConnect").disabled = !free || !$("wifiSsid").value.trim();
+  $("wifiReconnect").disabled = !free || !(w && w.saved === "1");
+  $("wifiDisconnect").disabled = !ok || wifiPending || !(w && (w.st === "connected" || w.st === "connecting"));
+  $("wifiForget").disabled = !ok || wifiPending || !(w && w.saved === "1");
+  $("wifiAuto").disabled = !ok || !(w && w.saved === "1");
+  const closeOk = ok && menu && ui !== "connecting";
+  $("wifiClose").disabled = !closeOk;
+  $("wifiBannerClose").disabled = !closeOk;
+  $("wifiScanInfo").textContent = wifiScanning ? "Buscando…" : $("wifiScanInfo").textContent;
+  if (decoder) $("wifiScanInfo").textContent = "Cierra el decodificador para usar la búsqueda y la conexión.";
+}
+function wifiConnect() {
+  const ssid = $("wifiSsid").value.trim();
+  if (!ssid) return;
+  const pass = $("wifiPass").value;
+  wifiAsk("WIFI SET " + encodeURIComponent(ssid) + (pass ? " " + encodeURIComponent(pass) : ""));
+}
+
+// ---------------------------------------------------------------- RDS
+function rdsUpdate(kind, text) {
+  if (kind === "N") { $("rdsPs").textContent = text || "--------"; }
+  else if (kind === "T") { $("rdsTime").textContent = text; }
+  else if (kind === "X") {
+    $("rdsPs").textContent = "--------"; $("rdsTime").textContent = "";
+    $("rdsMsg").textContent = "Sin mensaje"; $("rdsMsg").classList.add("empty");
+  } else if (kind === "M") {
+    $("rdsMsg").textContent = text || "Sin mensaje"; $("rdsMsg").classList.toggle("empty", !text);
+  }
+}
+function handleLine(raw) {
+  let line = raw.replace(/\r$/, "");
+  // The marker may come after leftover bytes (for instance boot noise while the ESP32 restarts): look for it inside the line.
+  const k = line.search(/@(S |TXT |RDS |CLR|HELLO|OK|ERR|DEC|WIFI)/);
+  if (k < 0) { if (line.trim()) logLine("· ", line.slice(0, 200)); return; }   // debug text of the sketch
+  line = line.slice(k);
+  lastRx = Date.now();
+  if (!line.startsWith("@S ") && !line.startsWith("@TXT") && !line.startsWith("@RDS")) logLine("< ", line);
+  if (line.startsWith("@S ")) {
+    st = parseStatus(line);
+    if (connected && !helloOk) { helloOk = true; clearInterval(helloTimer); setConn("ok", "Conectado"); send("STREAM 1", true); send("WIFI", true); }   // the radio was already streaming
+    render();
+  } else if (line.startsWith("@TXT ")) {
+    termAppend(unescapeText(line.slice(7)));
+  } else if (line.startsWith("@WIFISCAN")) {
+    wifiScanLine(line.slice(10));
+  } else if (line.startsWith("@WIFI ")) {
+    wifiStatus(line.slice(6));
+  } else if (line.startsWith("@RDS ")) {
+    rdsUpdate(line[5], unescapeText(line.slice(7)));
+  } else if (line.startsWith("@CLR")) {
+    $("term").textContent = "";
+  } else if (line.startsWith("@HELLO")) {
+    helloOk = true;
+    clearInterval(helloTimer);
+    setConn("ok", "Conectado");
+    send("STREAM 1", true);
+    send("GET", true);
+    send("WIFI", true);
+  } else if (line.startsWith("@ERR")) {
+    wifiAnswered(); wifiScanning = false; clearTimeout(wifiScanTimer); renderWifi();
+    const why = { busy: "La radio tiene un menú abierto.", range: "Valor fuera de rango.", "step n/a in SSB": "En SSB no hay paso de sintonía.",
+      "FM band": "En FM no se puede cambiar de modo.", "decoder open": "Hay un decodificador abierto." };
+    const r = line.slice(5).trim();
+    toast(why[r] || ("La radio responde: " + r));
+  }
+}
+async function send(cmd, quiet) {
+  if (!quiet) logLine("> ", cmd.replace(/^(WIFI SET \S+) .*$/i, "$1 ******"));
+  if (demo) { demoSend(cmd); return; }
+  if (!writer) return;
+  try { await writer.write(new TextEncoder().encode(cmd + "\n")); } catch (e) { toast("Error al enviar: " + e.message); }
+}
+
+// ---------------------------------------------------------------- connection (Web Serial)
+function setConn(kind, text) {
+  $("dot").className = "dot" + (kind === "ok" ? " ok" : kind === "wait" ? " wait" : "");
+  $("connState").textContent = text;
+  $("btnConnect").textContent = (kind === "off") ? "Conectar" : "Desconectar";
+  $("btnConnect").className = (kind === "off") ? "go" : "stop";
+}
+let readTask = null;
+async function connect() {
+  if (connected) { await disconnect(); return; }
+  if (!("serial" in navigator)) { $("noSerial").style.display = "block"; return; }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: BAUD });
+  } catch (e) { if (e.name !== "NotFoundError") toast("No se pudo abrir el puerto: " + e.message); port = null; return; }
+  connected = true; helloOk = false; rxBuf = ""; rxBytes = 0; lastRx = Date.now(); silent = false;
+  writer = port.writable.getWriter();
+  readTask = readLoop();
+  let tries = 0;
+  setConn("wait", "Esperando a la radio (el ESP32 puede reiniciarse al abrir el puerto)…");
+  clearInterval(helloTimer);
+  helloTimer = setInterval(() => {
+    if (helloOk || !connected) { clearInterval(helloTimer); return; }
+    if (++tries > 60) {
+      clearInterval(helloTimer);
+      setConn("wait", "La radio no responde");
+      toast("La radio no responde. Comprueba la velocidad, que el sketch incluya el control serie y mira la consola.");
+      return;
+    }
+    setConn("wait", "Esperando a la radio… (intento " + tries + ")");
+    send("\nHELLO", true);                      // the leading newline closes any half line left in the radio's buffer
+  }, 700);
+}
+// Reads the port. BufferOverrun, Break, Framing and Parity errors are recoverable (they are normal while the ESP32 restarts and
+// prints at another baud rate): the reader is released and a new one is taken instead of dropping the connection.
+async function readLoop() {
+  const dec = new TextDecoder();
+  while (connected && port && port.readable) {
+    reader = port.readable.getReader();
+    try {
+      while (connected) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value && value.length) {
+          rxBytes += value.length;
+          rxBuf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = rxBuf.indexOf("\n")) >= 0) {
+            handleLine(rxBuf.slice(0, i));
+            rxBuf = rxBuf.slice(i + 1);
+          }
+          if (rxBuf.length > 4000) rxBuf = rxBuf.slice(-400);
+        }
+      }
+    } catch (e) {
+      if (connected) logLine("! ", "Aviso del puerto (se sigue leyendo): " + e.name);
+    } finally {
+      try { reader.releaseLock(); } catch (e) {}
+      reader = null;
+    }
+    if (connected) await new Promise(r => setTimeout(r, 40));
+  }
+  if (connected) {                                // the port disappeared (cable unplugged)
+    toast("Se perdió la conexión con el puerto.");
+    disconnect();
+  }
+}
+async function disconnect() {
+  const wasConnected = connected;
+  connected = false; helloOk = false; silent = false;
+  clearInterval(helloTimer);
+  try { if (writer) await writer.write(new TextEncoder().encode("STREAM 0\n")); } catch (e) {}
+  try { if (reader) await reader.cancel(); } catch (e) {}
+  try { if (readTask) await readTask; } catch (e) {}
+  try { if (writer) writer.releaseLock(); } catch (e) {}
+  try { if (port) await port.close(); } catch (e) {}
+  readTask = null; reader = writer = port = null;
+  if (wasConnected || demo) setConn("off", "Desconectado");
+  wifi = null; wifiNets = []; wifiScanning = false; wifiPending = false; renderWifiList();
+  st = {}; render();
+}
+
+// ---------------------------------------------------------------- UI
+function stepHz() {                       // tuning step in Hz for the current mode
+  const sp = Number(st.sp);
+  if (st.m === "FM") return sp === 10 ? 100000 : 10000;
+  if (isSsb(st.m)) return sp || 100;
+  return (sp || 5) * 1000;
+}
+function fmtStep(hz) { return hz >= 1000 ? (hz / 1000) + " kHz" : hz + " Hz"; }
+function freqArg(khz) {                   // kHz value sent to the radio: decimals only when the mode can use them
+  return isSsb(st.m) ? khz.toFixed(2) : String(Math.round(khz));
+}
+function tune(steps) {
+  if (st.f === undefined) return;
+  const khz = (curHz(st) + steps * stepHz()) / 1000;
+  send("FREQ " + freqArg(khz));
+}
+// Direct entry. Units: "m"/"MHz" or "k"/"kHz" suffix when given; otherwise 64-108 in FM and anything below 100 is MHz, the rest is kHz.
+function goFreq() {
+  let v = $("freqIn").value.trim().toLowerCase().replace(",", ".");
+  if (!v) return;
+  let unit = null;
+  if (/(mhz|m)$/.test(v)) { unit = "M"; v = v.replace(/(mhz|m)$/, "").trim(); }
+  else if (/(khz|k)$/.test(v)) { unit = "k"; v = v.replace(/(khz|k)$/, "").trim(); }
+  const n = parseFloat(v);
+  if (isNaN(n)) { toast("Frecuencia no válida"); return; }
+  let khz;
+  if (unit === "M") khz = n * 1000;
+  else if (unit === "k") khz = n;
+  else if (st.m === "FM" && n >= 64 && n <= 108) khz = n * 1000;
+  else if (n < 100) khz = n * 1000;
+  else khz = n;
+  send("FREQ " + (Number.isInteger(khz) ? String(khz) : khz.toFixed(2)));
+  $("freqIn").value = "";
+}
+function fillSelect(sel, list, current) {
+  const key = list.map(x => x.join(":")).join("|");
+  if (sel.dataset.key !== key) {
+    sel.innerHTML = list.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+    sel.dataset.key = key;
+  }
+  if (document.activeElement !== sel) sel.value = String(current);
+}
+function render() {
+  const has = st.f !== undefined;
+  const busy = st.busy === "1";
+  const inDec = Number(st.dec || 0) > 0;
+  const lock = !has || busy || inDec;
+  const fm = st.m === "FM";
+  const ssb = st.m === "LSB" || st.m === "USB" || st.m === "CW";
+  if (has) {
+    const ff = formatFreq(st);
+    renderFreq(ff.text);
+    $("unit").textContent = ff.unit;
+    $("bMode").textContent = st.m;
+    $("bBand").textContent = "Banda " + st.b;
+    $("bStereo").hidden = st.st !== "1";
+    const rssi = Number(st.r), snr = Number(st.s);
+    $("rssiBar").style.width = Math.max(0, Math.min(100, rssi / 60 * 100)) + "%";
+    $("rssiTxt").textContent = `RSSI ${rssi} dBµV · SNR ${snr} dB`;
+    $("stepTxt").textContent = "Paso: " + fmtStep(stepHz());
+    if (document.activeElement !== $("vol")) { $("vol").value = st.v; }
+    $("volOut").textContent = st.v;
+    $("btnMute").classList.toggle("on", st.mu === "1");
+    $("btnMute").textContent = st.mu === "1" ? "Silenciado" : "Silencio";
+    $("btnAgc").classList.toggle("on", st.agc === "1");
+    $("btnAgc").textContent = st.agc === "1" ? "AGC activo" : (st.agc === "2" ? "Atenuador manual" : "AGC apagado");
+    const bwList = fm ? BW.FM : (st.m === "AM" ? BW.AM : BW.SSB);
+    fillSelect($("bw"), bwList, st.bw);
+    const stList = fm ? STEPS.FM : (ssb ? STEPS.SSB : STEPS.AM);
+    fillSelect($("step"), stList, st.sp);
+  } else {
+    $("segs").innerHTML = ""; renderFreq("   -");
+    $("bMode").textContent = "--"; $("bBand").textContent = "--"; $("rssiBar").style.width = "0";
+    $("rssiTxt").textContent = "RSSI -- dBµV · SNR -- dB"; $("bStereo").hidden = true; $("stepTxt").textContent = "";
+  }
+  for (const id of ["tm10","tm1","tp1","tp10","btnGo","freqIn","bw","btnSearchDown","btnSearchUp"]) $(id).disabled = lock;
+  $("step").disabled = lock;
+  $("btnAgc").disabled = lock;
+  renderWifi();
+  $("btnRds").disabled = !has;
+  $("btnRds").classList.toggle("on", has && st.rds === "1");
+  $("btnRds").textContent = has && st.rds === "1" ? "RDS activo" : "RDS apagado";
+  $("rdsHint").textContent = !has ? "" : (!fm ? "Solo funciona en FM"
+    : (st.rds === "1" && st.rdsr !== "1" ? "Activado, pero la radio solo lo decodifica con «RDS always» (SETUP) o en el modo de memorias FM" : ""));
+  $("btnMute").disabled = !has;
+  $("vol").disabled = !has;
+  document.querySelectorAll("#bandsBC button, #bandsHAM button").forEach(b => {
+    b.disabled = lock; b.classList.toggle("on", has && b.textContent === st.b);
+  });
+  document.querySelectorAll("#modes button").forEach(b => {
+    b.disabled = lock || fm; b.classList.toggle("on", has && b.textContent === st.m);
+  });
+  $("busyNote").classList.toggle("show", has && busy && !inDec && st.wifim !== "1");
+  const d = Number(st.dec || 0);
+  if (d > 0) $("decoderPanel").open = true;
+  $("decRtty").disabled = lock && !d; $("decCw").disabled = lock && !d;
+  $("decRtty").classList.toggle("on", d === 1); $("decCw").classList.toggle("on", d === 2);
+  $("decStop").disabled = !d;
+  $("rowCw").hidden = d !== 2; $("rowRtty").hidden = d !== 1;
+  $("decInfo").textContent = d === 2 ? (st.wpm ? st.wpm + " WPM" : "") : (d === 1 ? "" : (has ? "Cerrados" : ""));
+  if (d === 2 && document.activeElement !== $("pitch")) $("pitch").value = st.pitch || "";
+  if (d === 1 && document.activeElement !== $("low")) $("low").value = st.low || "";
+}
+function termAppend(t) {
+  const el = $("term");
+  const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+  el.textContent += t;
+  if (el.textContent.length > 30000) el.textContent = el.textContent.slice(-20000);
+  if (stick) el.scrollTop = el.scrollHeight;
+}
+function build() {
+  for (const [id, list] of [["bandsBC", BANDS_BC], ["bandsHAM", BANDS_HAM]]) {
+    for (const b of list) {
+      const el = document.createElement("button");
+      el.textContent = b; el.onclick = () => send("BAND " + b);
+      $(id).appendChild(el);
+    }
+  }
+  for (const m of MODES) {
+    const el = document.createElement("button");
+    el.textContent = m; el.onclick = () => send("MODE " + m);
+    $("modes").appendChild(el);
+  }
+  $("tm10").onclick = () => tune(-10); $("tm1").onclick = () => tune(-1);
+  $("tp1").onclick = () => tune(1);    $("tp10").onclick = () => tune(10);
+  $("btnGo").onclick = goFreq;
+  $("btnSearchDown").onclick = () => send("SEARCH DOWN");
+  $("btnSearchUp").onclick = () => send("SEARCH UP");
+  $("freqIn").onkeydown = e => { if (e.key === "Enter") goFreq(); };
+  $("btnConnect").onclick = connect;
+  $("btnDemo").onclick = () => demo ? stopDemo() : startDemo();
+  $("btnMute").onclick = () => send("MUTE " + (st.mu === "1" ? 0 : 1));
+  $("btnAgc").onclick = () => send("AGC " + (st.agc === "1" ? 0 : 1));
+  $("btnRds").onclick = () => send("RDS " + (st.rds === "1" ? 0 : 1));
+  $("wifiScan").onclick = () => {
+    wifiNets = []; renderWifiList(); wifiScanning = true; $("wifiScanInfo").textContent = "Buscando…";
+    clearTimeout(wifiScanTimer);
+    wifiScanTimer = setTimeout(() => { if (wifiScanning) { wifiScanning = false; $("wifiScanInfo").textContent = "La búsqueda no ha terminado"; renderWifi(); } }, 30000);
+    wifiAsk("WIFI SCAN");
+  };
+  $("wifiConnect").onclick = wifiConnect;
+  $("wifiSsid").oninput = renderWifi;
+  $("wifiPass").onkeydown = e => { if (e.key === "Enter") wifiConnect(); };
+  $("wifiShow").onchange = () => { $("wifiPass").type = $("wifiShow").checked ? "text" : "password"; };
+  $("wifiReconnect").onclick = () => wifiAsk("WIFI CONNECT");
+  $("wifiDisconnect").onclick = () => wifiAsk("WIFI DISCONNECT");
+  $("wifiForget").onclick = () => { if (confirm("¿Olvidar la red WiFi guardada en la radio?")) wifiAsk("WIFI FORGET"); };
+  $("wifiClose").onclick = () => wifiAsk("WIFI CLOSE");
+  $("wifiBannerClose").onclick = () => wifiAsk("WIFI CLOSE");
+  $("wifiAuto").onchange = () => send("WIFI AUTO " + ($("wifiAuto").checked ? 1 : 0));
+  $("wifiPanel").addEventListener("toggle", () => { if ($("wifiPanel").open) send("WIFI", true); });
+  let volTimer = null;
+  $("vol").oninput = () => { $("volOut").textContent = $("vol").value; clearTimeout(volTimer); volTimer = setTimeout(() => send("VOL " + $("vol").value), 80); };
+  $("bw").onchange = () => send("BW " + $("bw").value);
+  $("step").onchange = () => send("STEP " + $("step").value);
+  $("decRtty").onclick = () => send("DEC RTTY");
+  $("decCw").onclick = () => send("DEC CW");
+  $("decStop").onclick = () => send("DEC OFF");
+  $("pm10").onclick = () => { $("pitch").value = Math.max(300, Number($("pitch").value || 700) - 10); send("PITCH " + $("pitch").value); };
+  $("pp10").onclick = () => { $("pitch").value = Math.min(1500, Number($("pitch").value || 700) + 10); send("PITCH " + $("pitch").value); };
+  $("pSet").onclick = () => send("PITCH " + $("pitch").value);
+  $("lm10").onclick = () => { $("low").value = Number($("low").value || 1275) - 10; send("RTTYLOW " + $("low").value); };
+  $("lp10").onclick = () => { $("low").value = Number($("low").value || 1275) + 10; send("RTTYLOW " + $("low").value); };
+  $("lSet").onclick = () => send("RTTYLOW " + $("low").value);
+  $("termClear").onclick = () => { $("term").textContent = ""; };
+  $("termSave").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([$("term").textContent], { type: "text/plain" }));
+    a.download = "decodificado-" + new Date().toISOString().replace(/[:.]/g, "-") + ".txt";
+    a.click(); URL.revokeObjectURL(a.href);
+  };
+  $("rawSend").onclick = () => { const v = $("raw").value.trim(); if (v) { send(v); $("raw").value = ""; } };
+  $("raw").onkeydown = e => { if (e.key === "Enter") $("rawSend").click(); };
+  if (!("serial" in navigator)) $("noSerial").style.display = "block";
+  render();
+}
+
+// ---------------------------------------------------------------- demo mode (no radio needed)
+const DEMO_BANDS = { FM:[9850,"FM"], LW:[198,"AM"], MW:[1395,"AM"], "160M":[1850,"LSB"], "80M":[3630,"LSB"], "40M":[7074,"LSB"], "20M":[14074,"USB"], "10M":[28500,"USB"],
+  "49M":[6000,"AM"], "31M":[9600,"AM"], "25M":[11700,"AM"], SW:[15500,"AM"] };
+function startDemo() {
+  if (connected) return;
+  demo = { hz: 7074250, m: "LSB", b: "40M", v: 30, mu: 0, agc: 1, spAm: 5, spFm: 10, spSsb: 100, bw: 2, dec: 0, pitch: 700, low: 1275, rds: 0,
+           timer: null, txt: null, rdsT: null,
+           wifi: { st: "disconnected", auto: 1, ssid: "", savedssid: "", fail: "none", menu: 0, ui: "none" } };
+  setConn("ok", "Modo demo (sin radio)");
+  $("btnConnect").disabled = true; $("btnDemo").textContent = "Salir de demo";
+  demo.timer = setInterval(demoTick, 500);
+  demoTick();
+}
+function stopDemo() {
+  wifi = null; wifiNets = []; wifiScanning = false; wifiPending = false; renderWifiList();
+  clearInterval(demo.timer); clearInterval(demo.txt); clearInterval(demo.rdsT); demo = null;
+  $("btnConnect").disabled = false; $("btnDemo").textContent = "Demo";
+  setConn("off", "Desconectado"); st = {}; render();
+}
+function demoTick() {
+  const d = demo;
+  const r = 20 + Math.round(15 * Math.abs(Math.sin(Date.now() / 3000))) + (d.dec ? 10 : 0);
+  const sp = d.m === "FM" ? d.spFm : (isSsb(d.m) ? d.spSsb : d.spAm);
+  handleLine(`@S f=${Math.round(d.hz / 1000)} hz=${d.hz} m=${d.m} b=${d.b} bi=0 v=${d.v} mu=${d.mu} r=${r} s=${r - 10} st=${d.m === "FM" ? 1 : 0} sp=${sp} bw=${d.bw} agc=${d.agc} bfo=0 ` +
+             `rds=${d.rds} rdsr=${d.rds && d.m === "FM" ? 1 : 0} dec=${d.dec}` +
+             (d.dec === 2 ? ` pitch=${d.pitch} wpm=18` : "") + (d.dec === 1 ? ` low=${d.low}` : "") + ` busy=${d.wifi.menu} wifim=${d.wifi.menu}`);
+}
+const DEMO_NETS = [{ ssid: "Casa Wifi", rssi: -48, sec: 1 }, { ssid: "Cafetería", rssi: -66, sec: 0 }, { ssid: "Vecino", rssi: -79, sec: 1 }];
+function demoWifiPush() {
+  const w = demo.wifi, up = w.st === "connected";
+  handleLine("@WIFI st=" + w.st + " auto=" + w.auto + " saved=" + (w.savedssid ? 1 : 0) + " rssi=" + (up ? -52 : 0) + " ip=" + (up ? "192.168.1.50" : "0.0.0.0") +
+             " ssid=" + encodeURIComponent(w.ssid) + " savedssid=" + encodeURIComponent(w.savedssid) + " fail=" + w.fail + " menu=" + w.menu + " ui=" + w.ui);
+  demoTick();
+}
+function demoWifiConnect(ssid, pass, save) {            // the demo network "Casa Wifi" uses the password demo1234
+  const w = demo.wifi;
+  w.menu = 1; w.ui = "connecting"; w.st = "connecting"; w.ssid = ssid; w.fail = "none";
+  demoWifiPush();
+  setTimeout(() => {
+    if (!demo) return;
+    const known = DEMO_NETS.find(n => n.ssid === ssid);
+    if (known && (!known.sec || pass === "demo1234")) { w.st = "connected"; w.ui = "connected"; if (save) { w.savedssid = ssid; w.auto = 1; } }
+    else { w.st = "failed"; w.ui = "password"; w.fail = known ? "rejected" : "notfound"; w.ssid = ""; }
+    demoWifiPush();
+  }, 1200);
+}
+function demoWifiCmd(rest) {
+  const p = rest.trim().split(/\s+/), sub = (p[0] || "").toUpperCase(), w = demo.wifi;
+  if (!sub || sub === "GET") { demoWifiPush(); return; }
+  if (sub === "CLOSE") {
+    if (w.ui === "connecting") { handleLine("@ERR connecting"); return; }
+    w.menu = 0; w.ui = "none"; handleLine("@OK WIFI"); demoWifiPush(); return;
+  }
+  if (w.ui === "connecting" && sub !== "AUTO") { handleLine("@ERR busy"); return; }
+  if (sub === "SCAN" || sub === "OPEN") {
+    w.menu = 1; w.ui = "scan"; handleLine("@OK WIFI"); demoWifiPush();
+    if (sub === "SCAN") setTimeout(() => {
+      if (!demo) return;
+      DEMO_NETS.forEach(n => handleLine(`@WIFISCAN ${n.rssi} ${n.sec} ${encodeURIComponent(n.ssid)}`));
+      handleLine("@WIFISCAN END " + DEMO_NETS.length); w.ui = "list"; demoWifiPush();
+    }, 700);
+    return;
+  }
+  if (sub === "SET") { handleLine("@OK WIFI"); demoWifiConnect(decodeURIComponent(p[1] || ""), decodeURIComponent(p[2] || ""), true); return; }
+  if (sub === "CONNECT") {
+    if (!w.savedssid) { handleLine("@ERR no saved network"); return; }
+    w.auto = 1; handleLine("@OK WIFI"); demoWifiConnect(w.savedssid, "demo1234", false); return;
+  }
+  if (sub === "DISCONNECT" || sub === "FORGET") {
+    const was = w.st === "connected";
+    w.st = "disconnected"; w.ssid = "";
+    if (sub === "FORGET") { w.savedssid = ""; w.auto = 1; } else if (w.savedssid) w.auto = 0;
+    if (was) { w.menu = 1; w.ui = "list"; }
+  }
+  else if (sub === "AUTO") { w.auto = parseInt(p[1], 10) ? 1 : 0; }
+  else { handleLine("@ERR arg"); return; }
+  handleLine("@OK WIFI"); demoWifiPush();
+}
+const DEMO_RDS = ["Sonando ahora: Mañana — Los Años", "Informativos a las 21:00 con Elena Núñez", "Tráfico fluido en la M-30 · ¡Buen viaje!"];
+function demoRdsStart() {
+  clearInterval(demo.rdsT);
+  if (!demo.rds || demo.m !== "FM") return;
+  let i = 0;
+  handleLine("@RDS N COPE");
+  handleLine("@RDS T 21:45");
+  handleLine("@RDS M " + DEMO_RDS[i++ % DEMO_RDS.length]);
+  demo.rdsT = setInterval(() => handleLine("@RDS M " + DEMO_RDS[i++ % DEMO_RDS.length]), 6000);
+}
+function demoSend(cmd) {
+  const d = demo, p = cmd.trim().split(/\s+/), c = p[0].toUpperCase(), a = p[1] || "";
+  const ok = () => { handleLine("@OK " + c); demoTick(); };
+  if (d.wifi.menu && !["WIFI", "HELLO", "GET", "STREAM"].includes(c)) { handleLine("@ERR busy"); return; }
+  if (c === "FREQ") {
+    const k = parseFloat(a);
+    if (k >= 64000) { d.m = "FM"; d.b = "FM"; d.hz = Math.round(k * 1000); }
+    else { if (d.m === "FM") { d.m = "AM"; d.b = "SW"; handleLine("@RDS X "); } d.hz = isSsb(d.m) ? Math.round(k * 100) * 10 : Math.round(k) * 1000; }
+    if (d.m === "FM") { handleLine("@RDS X "); demoRdsStart(); } else clearInterval(d.rdsT);
+    ok();
+  }
+  else if (c === "BAND") { const x = DEMO_BANDS[a.toUpperCase()]; if (!x) { handleLine("@ERR band"); return; } d.b = a.toUpperCase(); d.hz = x[0] * (a.toUpperCase() === "FM" ? 10000 : 1000); d.m = x[1]; handleLine("@RDS X "); demoRdsStart(); ok(); }
+  else if (c === "MODE") { if (d.m === "FM") { handleLine("@ERR FM band"); return; } d.m = a.toUpperCase(); ok(); }
+  else if (c === "VOL") { d.v = parseInt(a, 10); ok(); }
+  else if (c === "MUTE") { d.mu = parseInt(a, 10); ok(); }
+  else if (c === "AGC") { d.agc = parseInt(a, 10); ok(); }
+  else if (c === "RDS") { d.rds = parseInt(a, 10) ? 1 : 0; demoRdsStart(); ok(); }
+  else if (c === "SEARCH") {
+    d.hz += a.toUpperCase() === "UP" ? 100000 : -100000;
+    if (d.hz < 100000) d.hz = 100000;
+    ok();
+  }
+  else if (c === "STEP") { const v = parseInt(a, 10); if (d.m === "FM") d.spFm = v; else if (isSsb(d.m)) d.spSsb = v; else d.spAm = v; ok(); }
+  else if (c === "BW") { d.bw = parseInt(a, 10); ok(); }
+  else if (c === "PITCH") { d.pitch = parseInt(a, 10); ok(); }
+  else if (c === "RTTYLOW") { d.low = parseInt(a, 10); ok(); }
+  else if (c === "DEC") {
+    clearInterval(d.txt);
+    if (a.toUpperCase() === "OFF") { d.dec = 0; handleLine("@DEC OFF"); }
+    else {
+      d.dec = a.toUpperCase() === "CW" ? 2 : 1; handleLine("@DEC " + a.toUpperCase());
+      const tokens = (d.dec === 2 ? "CQ CQ DE EA4XYZ K " : "RYRYRY DE TEST TEST ").split("").concat(["\\n"]);
+      let i = 0;
+      d.txt = setInterval(() => handleLine("@TXT " + (d.dec === 2 ? "C " : "R ") + tokens[i++ % tokens.length]), 120);
+    }
+    ok();
+  }
+  else if (c === "WIFI") demoWifiCmd(cmd.trim().slice(4));
+  else if (c === "HELLO" || c === "GET" || c === "STREAM") demoTick();
+  else handleLine("@ERR unknown");
+}
+
+// The radio does not answer while it is inside a screen that does not read the serial port (SSTV, WeFax).
+setInterval(() => {
+  $("rxCount").textContent = rxBytes;
+  if (!connected || !helloOk) { silent = false; return; }
+  const quiet = Date.now() - lastRx > 3500;
+  if (quiet && !silent) { silent = true; setConn("wait", "Sin datos de la radio (¿SSTV, WeFax o una pantalla sin control serie?)"); }
+  if (!quiet && silent) { silent = false; setConn("ok", "Conectado"); }
+}, 1000);
+
+build();
+window.addEventListener("beforeunload", () => { if (connected && writer) writer.write(new TextEncoder().encode("STREAM 0\n")).catch(() => {}); });
+</script>
+</body>
+</html>
