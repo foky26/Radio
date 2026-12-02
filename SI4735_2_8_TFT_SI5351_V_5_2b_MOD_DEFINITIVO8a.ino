@@ -7041,7 +7041,7 @@ void SstvScreen() {
 }
 
 #define WFX_SL_SCREEN_THRESHOLD_PPM 100.0f
-#define WFX_WEB_ROW_INTERVAL_MS 200  // Limita el espejo web a 4 filas por segundo.
+#define WFX_WEB_ROW_INTERVAL_MS 250  // Limita el espejo web a 4 filas por segundo.
 #define WFX_MANUAL_WEB_TICK_MS 25
 
 #define WFX_SCREEN_SHIFT_SIGN (+1)
@@ -7390,7 +7390,9 @@ static void wefaxWebTick() {
     return;
   }
 
-    // Enviar la fila más reciente primero (para que la imagen viva se actualice cuanto antes)
+  // A correction or reconnect can leave many old rows dirty. Send the newest
+  // received row first so that background synchronization never stalls the
+  // live image in the browser.
   const int latestY = wfxMaxRow - wfxTopRow;
   if (latestY >= 0 && latestY < WFX_IMG_H && wfxRowDirty[latestY]) {
     if (wefaxSendRow(latestY)) {
@@ -7398,21 +7400,18 @@ static void wefaxWebTick() {
       wsWefaxNextRow = (uint16_t)((latestY + 1) % WFX_IMG_H);
       lastSendMs = now;
     }
-    return; // Solo una fila por tick
+    return;
   }
 
-  // Si no hay fila reciente pendiente, enviamos como máximo 2 filas antiguas sucias
-  // para no saturar el WebSocket y evitar picos de tráfico que desincronizan el DMA.
-  int sent = 0;
-  for (int k = 0; k < WFX_IMG_H && sent < 2; ++k) {
+  for (int k = 0; k < WFX_IMG_H; ++k) {
     const int y = (wsWefaxNextRow + k) % WFX_IMG_H;
     if (!wfxRowDirty[y]) continue;
     if (wefaxSendRow(y)) {
       wfxRowDirty[y] = false;
       wsWefaxNextRow = (uint16_t)((y + 1) % WFX_IMG_H);
       lastSendMs = now;
-      ++sent;
     }
+    break;
   }
 }
 
