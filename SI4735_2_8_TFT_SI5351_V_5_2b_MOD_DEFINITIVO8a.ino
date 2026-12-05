@@ -564,6 +564,8 @@ bool Saver = false;
 // Serial remote control: remoteInSaver is true while saver() runs; remoteWake makes the idle wait loops finish after a command.
 bool remoteInSaver = false;
 bool remoteWake = false;
+// Declared here because saver() checks this flag before the remote protocol block.
+bool remoteHasPending = false;
 int saverX;
 int saverY;
 int posSaver = 0;
@@ -1052,6 +1054,9 @@ SI4735 si4735;
 WebServer        httpServer(80);
 WebSocketsServer wsServer(81);
 bool             webServerStarted = false;
+bool             webMdnsStarted = false;
+uint32_t         webMdnsRetryAt = 0;
+IPAddress        webMdnsBoundIP;
 
 // ---------------- SSTV decoder ----------------
 // SSTV_PIC_W/H (224x176) es el tamaño de ALMACENAMIENTO y de la vista normal.
@@ -1109,6 +1114,8 @@ static bool wsWefaxActive = false;
 static bool wsWefaxInfoPending = false;
 static bool wsWefaxNeedFullSync = false;
 static bool wsWefaxClearPending = false;
+static bool wsWefaxSlantPending = false;
+static int16_t wsWefaxWrapPending = 0;
 static uint16_t wsWefaxScrollPending = 0;
 static uint16_t wsWefaxNextRow = 0;
 static bool wfxRowDirty[WFX_IMG_H] = {};
@@ -1249,6 +1256,9 @@ void wifiAutoSet(bool on);
 
 // Web server helpers (defined later in this file).
 void remoteExecute(char *line);
+bool remoteIsQuery(const char *line);
+static void remoteDispatchLine(char *line);
+static void saverRdsTick();
 void setupWebServer();
 void webTick();
 void onWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t len);
@@ -1273,6 +1283,7 @@ void setup() {
 
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.disconnect(false, false);
 
 
@@ -2051,9 +2062,18 @@ void saver() {
     else if (currentMode == LSB || currentMode == USB || currentMode == CW) freq -= int(currentBFO / 1000);
   }
 
+  uint32_t lastSaverRdsMs = 0;
   while ((((pressed == false) and (encoderCount == 0) and (encoderButton == 0) and (analogRead(ENCODER_SWITCH) > 500)) and !remoteWake) or (writingEeprom)) {
+    // remotePoll() services HTTP/WebSocket and Serial on every saver pass.
     remotePoll();
     remoteStatusTick();
+
+    // RDS is polled in the background, but its TFT drawing is suppressed.
+    if ((uint32_t)(millis() - lastSaverRdsMs) >= 150UL) {
+      lastSaverRdsMs = millis();
+      saverRdsTick();
+    }
+
     pressed = tft.getTouch(&x, &y);
     if (saverOn) {
       int t = posSaver;
@@ -2104,11 +2124,15 @@ void saver() {
       }
     }
     if (SCANbut and !SCANpause) DisplaySCAN();
+
+    // Yield to the ESP32 WiFi/TCPIP tasks between saver animation frames.
+    delay(1);
   }
 
   Saver = false;
-  remoteWake = false;
   remoteInSaver = false;
+  // Preserve the wake request so loop() can process the deferred command next pass.
+  if (!remoteHasPending) remoteWake = false;
   pressed = false;
   encoderCount = 0;
   encoderButton = 0;
@@ -3882,7 +3906,7 @@ void DisplayRDS() {
 
     }
     if ((RDS) and (NewSNR >= 9) and !VOLbut and !AGCgainbut) {
-      checkRDS();
+      checkRDS(true);
       rdsScrollTick();
     }
     else {
@@ -5038,7 +5062,6 @@ uint32_t remoteTxtMs = 0;
 bool remoteCrSeen = false;
 uint32_t remoteCwMs = 0;
 char remotePending[REMOTE_LINE_MAX];
-bool remoteHasPending = false;
 String remoteCwPrev = "";
 
 // Sends one RDS item to the PC as UTF-8. kind: 'N' station name, 'M' radio text, 'T' clock, 'X' clear everything.
@@ -5191,14 +5214,21 @@ void remoteStatusTick() {
 //   WIFI DISCONNECT            disconnects and disables the automatic connection (the network stays saved)
 //   WIFI AUTO <0|1>            enables / disables the automatic connection at boot
 //   WIFI FORGET                erases the saved network (and disconnects)
-#define WIFI_NS              "wifi"
-#define WIFI_TRY_TIMEOUT_MS  20000
+#define WIFI_NS                    "wifi"
+#define WIFI_TRY_TIMEOUT_MS        25000UL
+#define WIFI_RETRY_BASE_MS         3000UL
+#define WIFI_RETRY_MAX_MS          30000UL
+#define WIFI_RECONNECT_GRACE_MS    10000UL
 String wifiCacheSsid = "";
 bool wifiCacheAuto = true;
 bool wifiCacheLoaded = false;
 bool remoteWifiTrying = false;
 uint32_t remoteWifiTryMs = 0;
 uint8_t remoteWifiFail = 0;
+uint8_t remoteWifiRetryCount = 0;
+bool remoteWifiRetryPending = false;
+uint32_t remoteWifiRetryAt = 0;
+bool remoteWifiLinkWasUp = false;
 bool remoteWifiScanWanted = false;
 uint32_t remoteWifiSigMs = 0;
 String remoteWifiSigLast = "";
@@ -5231,6 +5261,8 @@ void wifiCredSave(const String &ssid, const String &pass) {
   wifiCacheSsid = ssid;
   wifiCacheAuto = true;
   wifiCacheLoaded = true;
+  remoteWifiRetryCount = 0;
+  remoteWifiRetryPending = false;
 }
 
 // Enables or disables the automatic connection at boot (the saved network is kept).
@@ -5240,6 +5272,7 @@ void wifiAutoSet(bool on) {
   wifiPrefs.putBool("auto", on);
   wifiPrefs.end();
   wifiCacheAuto = on;
+  if (!on) remoteWifiRetryPending = false;
 }
 
 // Erases the saved network.
@@ -5250,6 +5283,9 @@ void wifiCredForget() {
   wifiCacheSsid = "";
   wifiCacheAuto = true;
   wifiCacheLoaded = true;
+  remoteWifiTrying = false;
+  remoteWifiRetryPending = false;
+  remoteWifiRetryCount = 0;
 }
 
 // Percent-encodes a text so that SSIDs with spaces or accents fit in one word of the protocol.
@@ -5280,22 +5316,66 @@ String remoteUrlDecode(const char *s) {
   return o;
 }
 
-// Called once at the end of setup(): reconnects to the saved network when the automatic connection is enabled.
-// It runs before any screen is used; remoteWifiTick() watches the attempt and gives up after WIFI_TRY_TIMEOUT_MS.
+// True only after the station has both associated and received a usable IP address.
+static bool wifiHasIp() {
+  if (WiFi.status() != WL_CONNECTED) return false;
+  const IPAddress ip = WiFi.localIP();
+  return ip[0] || ip[1] || ip[2] || ip[3];
+}
+
+// Starts a fresh non-blocking attempt with the credentials kept in NVS.
+static void wifiStartSavedConnection() {
+  wifiCacheLoad();
+  if (!wifiCacheAuto || !wifiCacheSsid.length()) return;
+
+  const String pass = wifiSavedPass();
+  WiFi.setAutoReconnect(true);
+  const wl_status_t beginStatus = WiFi.begin(wifiCacheSsid.c_str(), pass.c_str());
+  remoteWifiTrying = true;
+  remoteWifiTryMs = millis();
+  remoteWifiRetryPending = false;
+  remoteWifiFail = 0;
+  Serial.printf("[wifi] Intentando conectar con '%s' (begin=%d)\n",
+                wifiCacheSsid.c_str(), (int)beginStatus);
+}
+
+// Schedules another attempt with exponential backoff; the retry continues until connected or AUTO is disabled.
+static void wifiScheduleAutoRetry(uint32_t now, uint8_t failCode) {
+  wifiCacheLoad();
+  remoteWifiTrying = false;
+  remoteWifiFail = failCode;
+
+  if (!wifiCacheAuto || !wifiCacheSsid.length() || wifiScreen) {
+    remoteWifiRetryPending = false;
+    return;
+  }
+
+  if (WiFi.status() != WL_CONNECTED) WiFi.disconnect(false, false);
+  if (remoteWifiRetryCount < 5) ++remoteWifiRetryCount;
+
+  uint32_t waitMs = WIFI_RETRY_BASE_MS;
+  for (uint8_t i = 1; i < remoteWifiRetryCount; ++i) {
+    waitMs = (waitMs >= WIFI_RETRY_MAX_MS / 2) ? WIFI_RETRY_MAX_MS : waitMs * 2;
+  }
+  if (waitMs > WIFI_RETRY_MAX_MS) waitMs = WIFI_RETRY_MAX_MS;
+
+  remoteWifiRetryAt = now + waitMs;
+  remoteWifiRetryPending = true;
+  Serial.printf("[wifi] Fallo (%u). Nuevo intento en %lu ms (reintento %u).\n",
+                (unsigned)failCode, (unsigned long)waitMs, (unsigned)remoteWifiRetryCount);
+}
+
+// Called once at the end of setup(): start the first attempt; remoteWifiTick() manages retries.
 void wifiAutoConnectAtBoot() {
   wifiCacheLoad();
-  if (wifiCacheAuto && wifiCacheSsid.length()) {
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(wifiCacheSsid.c_str(), wifiSavedPass().c_str());
-    remoteWifiTrying = true;
-    remoteWifiTryMs = millis();
-    remoteWifiFail = 0;
-  }
+  remoteWifiRetryCount = 0;
+  remoteWifiRetryPending = false;
+  if (wifiCacheAuto && wifiCacheSsid.length()) wifiStartSavedConnection();
 }
 
 const char *remoteWifiStateName() {
-  if (WiFi.status() == WL_CONNECTED) return "connected";
-  if (remoteWifiTrying || (wifiScreen && wifiUiPage == WIFI_UI_CONNECTING)) return "connecting";
+  if (wifiHasIp()) return "connected";
+  if (remoteWifiTrying || remoteWifiRetryPending || (wifiScreen && wifiUiPage == WIFI_UI_CONNECTING)) return "connecting";
   if (remoteWifiFail) return "failed";
   return "disconnected";
 }
@@ -5305,7 +5385,7 @@ String remoteWifiStatusText(bool withRssi) {
   wifiCacheLoad();
   static const char *const failNames[4] = { "none", "notfound", "rejected", "timeout" };
   static const char *const uiNames[5] = { "scan", "list", "password", "connecting", "connected" };
-  const bool up = (WiFi.status() == WL_CONNECTED);
+  const bool up = wifiHasIp();
   const String ssid = up ? WiFi.SSID() : ((wifiScreen && wifiUiPage == WIFI_UI_CONNECTING) ? wifiSelectedSSID : String(""));
   String t = "st=";
   t += remoteWifiStateName();
@@ -5396,9 +5476,33 @@ void remoteWifiCloseScreen() {
 // ---------------- Servidor web por WiFi ----------------
 // Cuando hay conexión WiFi se arranca un WebServer (HTTP, puerto 80) que sirve
 // la página recortada, y un WebSocketsServer (puerto 81) que acepta el mismo
-// protocolo de texto que el control remoto por Serial. Los comandos se ejecutan
-// con remoteExecute() y las respuestas se emiten a Serial y a todos los
-// clientes WebSocket a la vez (ver wsBroadcast).
+// protocolo de texto que el control remoto por Serial. Los comandos pasan por
+// remoteDispatchLine() para evitar cambios de pantalla desde el callback WebSocket.
+// Routes Serial and WebSocket commands through the same main-loop policy.
+// While the saver owns the TFT, state-changing commands are deferred until it exits.
+static void remoteDispatchLine(char *line) {
+  if (!line || !*line) return;
+  const bool query = remoteIsQuery(line);
+  if (remoteInSaver && !query) {
+    const size_t used = remoteHasPending ? strlen(remotePending) : 0;
+    const size_t add = strlen(line);
+    const size_t separator = remoteHasPending ? 1 : 0;
+    if (used + separator + add < sizeof(remotePending)) {
+      if (separator) remotePending[used] = '\n';
+      memcpy(remotePending + used + separator, line, add + 1);
+      remoteHasPending = true;
+    }
+    remoteWake = true;
+    return;
+  }
+
+  remoteExecute(line);
+  // Only interrupt the saver wait when a state-changing command arrives
+  // while the saver is active. Outside the saver, loop() is already running
+  // and setting remoteWake would prevent the idle timer from expiring.
+  if (remoteInSaver && !query) remoteWake = true;
+}
+
 void onWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t len) {
   switch (type) {
     case WStype_CONNECTED: {
@@ -5420,15 +5524,63 @@ void onWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t len) {
       char *nl;
       while ((nl = strchr(p, '\n')) != nullptr) {
         *nl = 0;
-        if (*p) remoteExecute(p);
+        if (*p) remoteDispatchLine(p);
         p = nl + 1;
       }
-      if (*p) remoteExecute(p);
+      if (*p) remoteDispatchLine(p);
       break;
     }
     default: break;
   }
 }
+// Stops mDNS cleanly when the station loses its IP address or changes networks.
+static void webMdnsStop() {
+  if (webMdnsStarted) {
+    MDNS.end();
+    webMdnsStarted = false;
+    webMdnsBoundIP = IPAddress(0, 0, 0, 0);
+    Serial.println("[mdns] responder detenido");
+  }
+  webMdnsRetryAt = millis() + 1000UL;
+}
+
+// Starts (or restarts) the ATS25 local hostname. Failed starts are retried periodically.
+static void webMdnsTick() {
+  if (!wifiHasIp()) {
+    if (webMdnsStarted) webMdnsStop();
+    return;
+  }
+
+  const IPAddress currentIP = WiFi.localIP();
+  if (webMdnsStarted && webMdnsBoundIP != currentIP) webMdnsStop();
+  if (webMdnsStarted) return;
+  if ((int32_t)(millis() - webMdnsRetryAt) < 0) return;
+
+  // ESPmDNS on Arduino-ESP32 2.0.17 can leave mdns_init() allocated when
+  // hostname setup fails. Always release a failed/partial start before retrying.
+  if (!MDNS.begin("ats25")) {
+    MDNS.end();
+    webMdnsStarted = false;
+    webMdnsBoundIP = IPAddress(0, 0, 0, 0);
+    webMdnsRetryAt = millis() + 5000UL;
+    Serial.println("[mdns] No se pudo iniciar ats25.local; estado liberado, reintento en 5 s");
+    return;
+  }
+
+  // The host record resolves ats25.local; service records aid network discovery.
+  MDNS.setInstanceName("ATS25 Radio");
+  const bool httpServiceOK = MDNS.addService("http", "tcp", 80);
+  MDNS.enableWorkstation();
+
+  webMdnsStarted = true;
+  webMdnsBoundIP = currentIP;
+  if (!httpServiceOK) {
+    Serial.println("[mdns] Aviso: no se pudo anunciar _http._tcp (el nombre ats25.local sigue activo)");
+  }
+  Serial.printf("[mdns] activo: ats25.local -> %s; HTTP %s; mDNS UDP 5353\n",
+                currentIP.toString().c_str(), httpServiceOK ? "anunciado" : "no anunciado");
+}
+
 void setupWebServer() {
   httpServer.on("/", HTTP_GET, []() {
     httpServer.send_P(200, "text/html", INDEX_HTML);
@@ -5441,14 +5593,6 @@ void setupWebServer() {
   wsServer.begin();
   wsServer.onEvent(onWsEvent);
   wsServer.enableHeartbeat(15000, 3000, 2);
-
-  // --- mDNS: http://ats25.local/ ---
-  if (MDNS.begin("ats25")) {
-    MDNS.addService("http", "tcp", 80);
-    Serial.println("[mdns] responder iniciado: http://ats25.local/");
-  } else {
-    Serial.println("[mdns] ERROR: no se pudo iniciar el responder mDNS");
-  }
 
   Serial.printf("[web] servidor HTTP en http://%s/  (WS en ws://%s:81/)\n",
                 WiFi.localIP().toString().c_str(), WiFi.localIP().toString().c_str());
@@ -5466,35 +5610,63 @@ void webTick() {
   }
 }
 
-// Watches the automatic connection of the boot (it gives up after WIFI_TRY_TIMEOUT_MS) and reports every change of the WiFi state to the PC.
-// The WiFi screen has its own state machine: the boot attempt is only watched while that screen is closed.
+// Maintains the station connection, retries failed boot connections, and restores mDNS after link changes.
 void remoteWifiTick() {
   const uint32_t now = millis();
+  wifiCacheLoad();
 
-  // Arranca el servidor web la primera vez que hay conexión WiFi.
-  if (!webServerStarted && WiFi.status() == WL_CONNECTED) {
-    webServerStarted = true;
-    setupWebServer();
+  const bool linkUp = wifiHasIp();
+  if (linkUp) {
+    if (!remoteWifiLinkWasUp) {
+      Serial.printf("[wifi] Conectado a '%s', IP %s\n",
+                    WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+      remoteWifiLinkWasUp = true;
+    }
+
+    remoteWifiTrying = false;
+    remoteWifiRetryPending = false;
+    remoteWifiRetryCount = 0;
+    remoteWifiFail = 0;
+
+    // Start the HTTP/WebSocket listeners once; mDNS is checked on every tick so it can recover independently.
+    if (!webServerStarted) {
+      webServerStarted = true;
+      setupWebServer();
+    }
+    webMdnsTick();
+  } else {
+    webMdnsTick();
+
+    if (remoteWifiLinkWasUp) {
+      remoteWifiLinkWasUp = false;
+      remoteWifiTrying = false;
+      if (wifiCacheAuto && wifiCacheSsid.length()) {
+        remoteWifiRetryPending = true;
+        remoteWifiRetryAt = now + WIFI_RECONNECT_GRACE_MS;
+        Serial.println("[wifi] Se perdio la conexion; esperando para reconectar...");
+      }
+    }
+
+    if (remoteWifiTrying && !wifiScreen && (now - remoteWifiTryMs) >= WIFI_TRY_TIMEOUT_MS) {
+      const wl_status_t st = WiFi.status();
+      const uint8_t failCode = (st == WL_NO_SSID_AVAIL) ? 1 :
+                               (st == WL_CONNECT_FAILED) ? 2 : 3;
+      wifiScheduleAutoRetry(now, failCode);
+    }
+
+    // If the user opens/closes the WiFi menu while offline, resume automatic connection afterwards.
+    if (!wifiScreen && wifiCacheAuto && wifiCacheSsid.length() &&
+        !remoteWifiTrying && !remoteWifiRetryPending) {
+      remoteWifiRetryPending = true;
+      remoteWifiRetryAt = now + WIFI_RECONNECT_GRACE_MS;
+    }
+
+    if (!wifiScreen && remoteWifiRetryPending &&
+        (int32_t)(now - remoteWifiRetryAt) >= 0) {
+      wifiStartSavedConnection();
+    }
   }
 
-  if (remoteWifiTrying && !wifiScreen) {
-    const wl_status_t st = WiFi.status();
-    bool stop = false;
-    if (st == WL_CONNECTED) {
-      remoteWifiTrying = false;
-      remoteWifiFail = 0;
-    } else if ((now - remoteWifiTryMs) > 1500 && (st == WL_NO_SSID_AVAIL || st == WL_CONNECT_FAILED)) {
-      remoteWifiFail = (st == WL_NO_SSID_AVAIL) ? 1 : 2;
-      stop = true;
-    } else if ((now - remoteWifiTryMs) >= WIFI_TRY_TIMEOUT_MS) {
-      remoteWifiFail = 3;
-      stop = true;
-    }
-    if (stop) {
-      remoteWifiTrying = false;
-      WiFi.disconnect(false, false);
-    }
-  }
   if (now - remoteWifiSigMs >= 1000) {
     remoteWifiSigMs = now;
     const String sig = remoteWifiStatusText(false);
@@ -6013,15 +6185,7 @@ void remotePoll() {
     if (c == '\n') {
       remoteLine[remoteLen] = 0;
       if (remoteLen) {
-        const bool query = remoteIsQuery(remoteLine);
-        if (remoteInSaver && !query) {
-          strcpy(remotePending, remoteLine);
-          remoteHasPending = true;
-          remoteWake = true;
-        } else {
-          remoteExecute(remoteLine);
-          if (!query) remoteWake = true;
-        }
+        remoteDispatchLine(remoteLine);
       }
       remoteLen = 0;
     } else if (remoteLen < REMOTE_LINE_MAX - 1) {
@@ -6085,8 +6249,16 @@ void remoteLoopTick() {
   if (remoteHasPending) {
     char t[REMOTE_LINE_MAX];
     strcpy(t, remotePending);
+    remotePending[0] = 0;
     remoteHasPending = false;
-    remoteExecute(t);
+    char *p = t;
+    while (*p) {
+      char *nl = strchr(p, '\n');
+      if (nl) *nl = 0;
+      if (*p) remoteExecute(p);
+      if (!nl) break;
+      p = nl + 1;
+    }
     remoteWake = true;
   }
   remotePoll();
@@ -7041,7 +7213,8 @@ void SstvScreen() {
 }
 
 #define WFX_SL_SCREEN_THRESHOLD_PPM 100.0f
-#define WFX_WEB_ROW_INTERVAL_MS 250  // Limita el espejo web a 4 filas por segundo.
+#define WFX_SL_ROWS_PER_TICK 8       // Máximo de filas corregidas en TFT por iteración
+#define WFX_WEB_ROW_INTERVAL_MS 200  // Limita el espejo web a 5 filas por segundo.
 #define WFX_MANUAL_WEB_TICK_MS 25
 
 #define WFX_SCREEN_SHIFT_SIGN (+1)
@@ -7056,6 +7229,8 @@ static bool     wfxDspReady = false;
 static int      wfxTopRow = 0;
 static float    wfxLastScreenTrimPpm = 0.0f;
 static bool     wfxScreenTrimInit = false;
+static bool     wfxSlantActive = false;
+static int      wfxSlantCursor = 0;
 static char     wfxMsg[48] = "";
 static uint32_t wfxMsgUntil = 0;
 static bool     wfxInfoDirty = true, wfxBtnDirty = true, wfxSettingsDirty = false;
@@ -7197,6 +7372,8 @@ static void wfxDrawIncomingRow(int screenY, const uint8_t *px) {
   wfxRowDirty[i] = true;
 }
 
+static void wfxPumpAudio();
+
 // Shifts one stored row horizontally (slant correction).
 static void wfxShiftScreenRow(int sy, int dx) {
   if (dx == 0 || sy < WFX_IMG_Y || sy >= WFX_IMG_Y + WFX_IMG_H) return;
@@ -7225,7 +7402,6 @@ static void wfxShiftScreenRow(int sy, int dx) {
     for (int c = 0; c < cols; ++c) wfxSetGray5(i, c, tmp[c]);
   }
   wfxDrawGrayRow(sy, i);
-  wfxRowDirty[i] = true;
 }
 
 // Rotates all stored rows horizontally.
@@ -7244,11 +7420,11 @@ static void wfxWrapImageColumns(int dx) {
   }
   for (int r = 0; r < WFX_IMG_H; ++r) {
     wfxDrawGrayRow(WFX_IMG_Y + r, r);
-    wfxRowDirty[r] = true;
   }
+  if (wsWefaxActive && wsServer.connectedClients() > 0) wsWefaxWrapPending += (int16_t)dx;
 }
 
-// Applies the slant correction to the picture already on screen.
+// Applies the slant correction incrementally so the audio DMA loop never starves.
 static void wfxUpdateScreenSlantCorrection() {
   if (!wfxDspReady || (wfxFax->state() != wefax::Decoder::IMAGE &&
                        wfxFax->state() != wefax::Decoder::STOPPED)) return;
@@ -7257,33 +7433,48 @@ static void wfxUpdateScreenSlantCorrection() {
   if (!wfxScreenTrimInit) {
     wfxLastScreenTrimPpm = current;
     wfxScreenTrimInit = true;
+    wfxSlantActive = false;
+    wfxSlantCursor = 0;
     return;
   }
 
-  if (fabsf(current - wfxLastScreenTrimPpm) < WFX_SL_SCREEN_THRESHOLD_PPM) return;
-  wfxLastScreenTrimPpm = current;
+  if (fabsf(current - wfxLastScreenTrimPpm) >= WFX_SL_SCREEN_THRESHOLD_PPM) {
+    wfxLastScreenTrimPpm = current;
+    wfxSlantActive = true;
+    wfxSlantCursor = 0;
+    if (wsWefaxActive && wsServer.connectedClients() > 0) {
+      wsWefaxSlantPending = true;
+    }
+  }
 
-  // Match the original receiver: correct the visible rows immediately so
-  // the live image stays aligned. WebSocket row mirroring is throttled below.
-  for (int i = 0; i < WFX_IMG_H; ++i) {
+  if (!wfxSlantActive) return;
+
+  int redrawn = 0;
+  while (wfxSlantCursor < WFX_IMG_H) {
+    const int i = wfxSlantCursor++;
     if (!wfxImg->rowHas[i]) continue;
 
     const int logicalRow = wfxTopRow + i;
     const int ageRows = wfxMaxRow - logicalRow;
     if (ageRows <= 0) {
-      wfxImg->rowTrim[i] = current;
+      wfxImg->rowTrim[i] = wfxLastScreenTrimPpm;
       continue;
     }
 
-    const float dPpm = current - wfxImg->rowTrim[i];
-    wfxImg->rowTrim[i] = current;
+    const float dPpm = wfxLastScreenTrimPpm - wfxImg->rowTrim[i];
+    wfxImg->rowTrim[i] = wfxLastScreenTrimPpm;
     wfxImg->rowRem[i] += WFX_SCREEN_SHIFT_SIGN * WFX_SCREEN_SLANT_GAIN * dPpm * 1.0e-6f *
                          (float)ageRows * (float)wefax::COLS / 0.4f;
     const int dx = (int)lroundf(wfxImg->rowRem[i]);
     if (dx != 0) {
       wfxShiftScreenRow(WFX_IMG_Y + i, dx);
       wfxImg->rowRem[i] -= (float)dx;
+      if (++redrawn >= WFX_SL_ROWS_PER_TICK) break;
     }
+  }
+
+  if (wfxSlantCursor >= WFX_IMG_H) {
+    wfxSlantActive = false;
   }
 }
 
@@ -7301,6 +7492,8 @@ static void wfxClearImageArea() {
   }
   wfxLastScreenTrimPpm = cur;
   wfxScreenTrimInit = true;
+  wfxSlantActive = false;
+  wfxSlantCursor = 0;
 
   // The browser clear is deferred and never performs network I/O in the START/CLR path.
   memset(wfxRowDirty, 0, sizeof(wfxRowDirty));
@@ -7308,6 +7501,8 @@ static void wfxClearImageArea() {
     wsWefaxClearPending = true;
     wsWefaxInfoPending = true;
     wsWefaxNeedFullSync = false;
+    wsWefaxSlantPending = false;
+    wsWefaxWrapPending = 0;
     wsWefaxScrollPending = 0;
     wsWefaxNextRow = 0;
   }
@@ -7320,6 +7515,7 @@ static void wfxScrollImageUpOneRow() {
   memset(wfxImg->gray[WFX_IMG_H - 1], 0, sizeof(wfxImg->gray[WFX_IMG_H - 1]));
   for (int i = 0; i < WFX_IMG_H - 1; ++i) {
     wfxDrawGrayRow(WFX_IMG_Y + i, i);
+    if ((i & 31) == 31) wfxPumpAudio();
   }
   for (int i = 0; i < WFX_IMG_H - 1; ++i) {
     wfxImg->rowTrim[i] = wfxImg->rowTrim[i + 1];
@@ -7331,6 +7527,7 @@ static void wfxScrollImageUpOneRow() {
   wfxImg->rowRem[WFX_IMG_H - 1] = 0.0f;
   wfxImg->rowTrim[WFX_IMG_H - 1] = wfxFax->trimPpm() + wfxFax->autoTrimPpm();
   wfxRowDirty[WFX_IMG_H - 1] = true;
+  if (wfxSlantActive && wfxSlantCursor > 0) --wfxSlantCursor;
   if (wsWefaxActive && wsServer.connectedClients() > 0) ++wsWefaxScrollPending;
   tft.fillRect(0, WFX_IMG_Y + WFX_IMG_H - 1, 320, 1, TFT_BLACK);
 }
@@ -7338,8 +7535,11 @@ static void wfxScrollImageUpOneRow() {
 static bool wefaxSendRow(int y) {
   if (!wfxImg || y < 0 || y >= WFX_IMG_H || wsServer.connectedClients() <= 0) return false;
   static const char HEX_DIGITS[] = "0123456789abcdef";
-  static char line[700];
-  int pos = snprintf(line, sizeof(line), "@WEFAX LN %d ", y);
+  static char line[712];
+  long tr = lroundf(wfxImg->rowTrim[y]);
+  if (tr > 32767L) tr = 32767L;
+  if (tr < -32767L) tr = -32767L;
+  int pos = snprintf(line, sizeof(line), "@WEFAX LN %d %ld ", y, tr);
   if (pos < 0 || pos + wefax::COLS * 2 + 1 >= (int)sizeof(line)) return false;
   for (int x = 0; x < wefax::COLS; ++x) {
     const uint8_t g = wfxGetGray5(y, x);
@@ -7350,16 +7550,18 @@ static bool wefaxSendRow(int y) {
   return wsBroadcastRaw(line, (size_t)pos, 0);
 }
 
-// Streams dirty rows as they are drawn, in both automatic and manual modes.
+// Streams dirty rows and compact slant/scroll/wrap commands to the browser.
 static void wefaxWebTick() {
   if (!wsWefaxActive || !wfxImg || !wfxFax) return;
 
   if (wsServer.connectedClients() <= 0) return;
 
   if (wsWefaxNeedFullSync) {
-    memset(wfxRowDirty, 1, sizeof(wfxRowDirty));
+    for (int i = 0; i < WFX_IMG_H; ++i) wfxRowDirty[i] = wfxImg->rowHas[i];
     wsWefaxInfoPending = true;
     wsWefaxScrollPending = 0;
+    wsWefaxSlantPending = false;
+    wsWefaxWrapPending = 0;
     wsWefaxNextRow = 0;
     wsWefaxNeedFullSync = false;
   }
@@ -7372,12 +7574,17 @@ static void wefaxWebTick() {
     static const char clear[] = "@WEFAX CLR\n";
     if (!wsBroadcastRaw(clear, sizeof(clear) - 1, 0)) return;
     wsWefaxClearPending = false;
+    wsWefaxSlantPending = false;
+    wsWefaxWrapPending = 0;
     lastSendMs = now;
     return;
   }
   if (wsWefaxInfoPending) {
-    static const char start[] = "@WEFAX ST 320 196\n";
-    if (!wsBroadcastRaw(start, sizeof(start) - 1, 0)) return;
+    char start[48];
+    const float tr = wfxScreenTrimInit ? wfxLastScreenTrimPpm : (wfxFax->trimPpm() + wfxFax->autoTrimPpm());
+    const int n = snprintf(start, sizeof(start), "@WEFAX ST %d %d %.1f %d %d\n",
+                           wefax::COLS, WFX_IMG_H, tr, wfxTopRow, wfxMaxRow);
+    if (n <= 0 || !wsBroadcastRaw(start, (size_t)n, 0)) return;
     wsWefaxInfoPending = false;
     lastSendMs = now;
     return;
@@ -7389,10 +7596,25 @@ static void wefaxWebTick() {
     lastSendMs = now;
     return;
   }
+  if (wsWefaxSlantPending) {
+    char sl[48];
+    const int n = snprintf(sl, sizeof(sl), "@WEFAX SL %.1f %d %d\n",
+                           wfxLastScreenTrimPpm, wfxMaxRow, wfxTopRow);
+    if (n <= 0 || !wsBroadcastRaw(sl, (size_t)n, 0)) return;
+    wsWefaxSlantPending = false;
+    lastSendMs = now;
+    return;
+  }
+  if (wsWefaxWrapPending != 0) {
+    char wr[28];
+    const int n = snprintf(wr, sizeof(wr), "@WEFAX WR %d\n", (int)wsWefaxWrapPending);
+    if (n <= 0 || !wsBroadcastRaw(wr, (size_t)n, 0)) return;
+    wsWefaxWrapPending = 0;
+    lastSendMs = now;
+    return;
+  }
 
-  // A correction or reconnect can leave many old rows dirty. Send the newest
-  // received row first so that background synchronization never stalls the
-  // live image in the browser.
+  // Enviar la fila más reciente primero (para que la imagen viva se actualice cuanto antes)
   const int latestY = wfxMaxRow - wfxTopRow;
   if (latestY >= 0 && latestY < WFX_IMG_H && wfxRowDirty[latestY]) {
     if (wefaxSendRow(latestY)) {
@@ -7400,9 +7622,10 @@ static void wefaxWebTick() {
       wsWefaxNextRow = (uint16_t)((latestY + 1) % WFX_IMG_H);
       lastSendMs = now;
     }
-    return;
+    return; // Solo una fila por tick
   }
 
+  // Si no hay fila reciente pendiente, enviamos como máximo 1 fila pendiente por tick
   for (int k = 0; k < WFX_IMG_H; ++k) {
     const int y = (wsWefaxNextRow + k) % WFX_IMG_H;
     if (!wfxRowDirty[y]) continue;
@@ -7644,8 +7867,12 @@ void WefaxScreen() {
   wsWefaxInfoPending = true;
   wsWefaxNeedFullSync = false;
   wsWefaxClearPending = false;
+  wsWefaxSlantPending = false;
+  wsWefaxWrapPending = 0;
   wsWefaxScrollPending = 0;
   wsWefaxNextRow = 0;
+  wfxSlantActive = false;
+  wfxSlantCursor = 0;
 
   tft.fillScreen(TFT_BLACK);
   tft.setTextFont(1);
@@ -7661,7 +7888,8 @@ void WefaxScreen() {
     delay(2000);
     tft.fillScreen(TFT_BLACK);
     wsWefaxActive = false;
-    wsWefaxInfoPending = wsWefaxNeedFullSync = wsWefaxClearPending = false;
+    wsWefaxInfoPending = wsWefaxNeedFullSync = wsWefaxClearPending = wsWefaxSlantPending = false;
+    wsWefaxWrapPending = 0;
     if (ownRemoteSession) { remoteDecoder = 0; remoteDecoderExit = false; remoteReply("DEC", "OFF"); }
     encoderCount = 0;
     x = y = 0;
@@ -7700,7 +7928,8 @@ void WefaxScreen() {
     wfxFree();
     tft.fillScreen(TFT_BLACK);
     wsWefaxActive = false;
-    wsWefaxInfoPending = wsWefaxNeedFullSync = wsWefaxClearPending = false;
+    wsWefaxInfoPending = wsWefaxNeedFullSync = wsWefaxClearPending = wsWefaxSlantPending = false;
+    wsWefaxWrapPending = 0;
     wsWefaxScrollPending = 0;
     if (ownRemoteSession) { remoteDecoder = 0; remoteDecoderExit = false; remoteReply("DEC", "OFF"); }
     encoderCount = 0;
@@ -7789,7 +8018,11 @@ void WefaxScreen() {
   wsWefaxInfoPending = false;
   wsWefaxNeedFullSync = false;
   wsWefaxClearPending = false;
+  wsWefaxSlantPending = false;
+  wsWefaxWrapPending = 0;
   wsWefaxScrollPending = 0;
+  wfxSlantActive = false;
+  wfxSlantCursor = 0;
   memset(wfxRowDirty, 0, sizeof(wfxRowDirty));
   wfxFree();
   wfxDspReady = false;
@@ -8002,20 +8235,18 @@ void subrstatus() {
   elapsedSaver = millis();
 }
 
-// Shows the RDS station name.
-void showRDSStation() {
-
+// Updates the RDS station name; TFT drawing can be disabled while the saver is active.
+void showRDSStation(bool drawToTft) {
   String estacion = (String)stationName;
-
   if (estacion != oldStation) {
-    if (FirstLayer or ThirdLayer or ForthLayer) {
+    oldStation = estacion;
+    remoteRdsSend('N', stationName);
+    if (drawToTft && (FirstLayer or ThirdLayer or ForthLayer)) {
       tft.setCursor(XFreqDispl + 80, YFreqDispl + 58);
-      oldStation = (String)stationName;
       tft.print(Adaptar_RDS(stationName));
-      remoteRdsSend('N', stationName);
     }
   }
-  delay(75);
+  if (drawToTft) delay(75);
 }
 
 // Number of 4-character RDS segments in which two texts differ.
@@ -8050,10 +8281,10 @@ bool rdsMessageSettled(String candidate) {
   return rdsCandidateCount >= 2;
 }
 
-// Shows the RDS radio text. Nothing is repainted while the text on screen is still the current message.
-void showrdsMsg() {
-
-  if (rdsMsg != NULL and (FirstLayer or ThirdLayer or ForthLayer)) {
+// Updates the RDS radio text. TFT drawing is optional so the saver can keep
+// the remote RDS stream current without painting over its animation.
+void showrdsMsg(bool drawToTft) {
+  if (rdsMsg != NULL) {
     String programa = Recortar_RDS(Quitar_espacios(Adaptar_RDS(rdsMsg)));
 
     if (programa == rdsFullText) {
@@ -8070,15 +8301,17 @@ void showrdsMsg() {
 #if RDS_DEBUG
       Serial.print("RDS message: "); Serial.println(programa);
 #endif
-      String padded = oldProgram;
-      while (padded.length() < RDS_MSG_MAXCHARS) padded += ' ';
-      tft.setTextSize(1);
-      tft.setTextColor(TFT_ORANGE, TFT_BLACK);
-      tft.setCursor(0, YFreqDispl + 75);
-      tft.print(padded);
+      if (drawToTft && (FirstLayer or ThirdLayer or ForthLayer)) {
+        String padded = oldProgram;
+        while (padded.length() < RDS_MSG_MAXCHARS) padded += ' ';
+        tft.setTextSize(1);
+        tft.setTextColor(TFT_ORANGE, TFT_BLACK);
+        tft.setCursor(0, YFreqDispl + 75);
+        tft.print(padded);
+      }
     }
   }
-  delay(75);
+  if (drawToTft) delay(75);
 }
 
 // Returns the text to display: the whole message if it fits, otherwise the visible window of the circular scroll.
@@ -8198,23 +8431,24 @@ if (i>2)
 return Tsalida;
 }
 
-// Shows the RDS clock.
-void showRDSTime() {
-
-  if (FirstLayer or ThirdLayer or ForthLayer) {
-    tft.setTextSize(1);
-    tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-    tft.setTextDatum(BC_DATUM);
-    tft.setCursor(0, YFreqDispl + 59);
+// Updates the RDS clock; TFT drawing is optional while the saver is active.
+void showRDSTime(bool drawToTft) {
+  if (rdsTime != NULL) {
     calcRDSTime();
     remoteRdsSend('T', rdsTime);
-    tft.print(rdsTime);
     oldRdsTime = String(rdsTime);
-    tft.setTextColor(TFT_GREEN, TFT_BLACK);
-    tft.setTextDatum(BC_DATUM);
-    tft.setCursor(0, YFreqDispl + 50);
-    tft.print(" Time");
-    delay(75);
+    if (drawToTft && (FirstLayer or ThirdLayer or ForthLayer)) {
+      tft.setTextSize(1);
+      tft.setTextColor(TFT_YELLOW, TFT_BLACK);
+      tft.setTextDatum(BC_DATUM);
+      tft.setCursor(0, YFreqDispl + 59);
+      tft.print(rdsTime);
+      tft.setTextColor(TFT_GREEN, TFT_BLACK);
+      tft.setTextDatum(BC_DATUM);
+      tft.setCursor(0, YFreqDispl + 50);
+      tft.print(" Time");
+      delay(75);
+    }
   }
 }
 
@@ -8281,37 +8515,56 @@ void RepaintRDS() {
   }
 }
 
-// Reads the RDS data from the Si4735.
-void checkRDS() {
-
+// Reads the RDS data from the Si4735. When drawToTft is false, only the
+// remote RDS state is updated; the screen saver remains visually untouched.
+void checkRDS(bool drawToTft) {
   si4735.getRdsStatus();
-  if (si4735.getRdsReceived()) {
-    if (si4735.getRdsSync() && si4735.getRdsSyncFound() ) {
+  if (si4735.getRdsReceived() && si4735.getRdsSync() && si4735.getRdsSyncFound()) {
+    stationName = si4735.getRdsStationName();
+    rdsMsg = si4735.getRdsProgramInformation();
+    rdsTime = si4735.getRdsTime();
 
-      stationName = si4735.getRdsStationName();
-      rdsMsg= si4735.getRdsProgramInformation();
-
-      rdsTime = si4735.getRdsTime();
+    if (drawToTft) {
       tft.setTextSize(2);
       tft.setTextColor(TFT_CYAN, TFT_BLACK);
       tft.setTextDatum(BC_DATUM);
-      if ( stationName != NULL )   showRDSStation();
+    }
+    if (stationName != NULL) showRDSStation(drawToTft);
 
-     tft.setTextSize(1);
+    if (drawToTft) {
+      tft.setTextSize(1);
       tft.setTextColor(TFT_ORANGE, TFT_BLACK);
       tft.setTextDatum(BC_DATUM);
+    }
+    if (rdsMsg != NULL) showrdsMsg(drawToTft);
 
-      if ( rdsMsg != NULL )   { showrdsMsg();
-
-                }
-
+    if (drawToTft) {
       tft.setTextSize(1);
       tft.setTextColor(TFT_YELLOW, TFT_BLACK);
       tft.setTextDatum(BC_DATUM);
-      if ( rdsTime != NULL )   showRDSTime();
-
     }
+    if (rdsTime != NULL) showRDSTime(drawToTft);
   }
+}
+
+// Polls RDS during the saver without issuing any TFT drawing commands.
+static void saverRdsTick() {
+  if (!(FirstLayer || ThirdLayer || ForthLayer)) return;
+  if (!(PRESbut || RDSalways) || !RDS || currentMode != FM) return;
+
+  if (currentFrequency != previousFrequency) {
+    previousFrequency = currentFrequency;
+    oldStation = "";
+    oldProgram = "";
+    oldRdsTime = "";
+    rdsFullText = "";
+    rdsScrollPos = 0;
+    rdsCandidate = "";
+    rdsCandidateCount = 0;
+    remoteRdsSend('X', "");
+  }
+
+  if (NewSNR >= 9 && !VOLbut && !AGCgainbut) checkRDS(false);
 }
 
 // Draws a frequency with the seven-segment font.
@@ -9685,6 +9938,8 @@ void wifiStartScan() {
 
 // Pide desconectar de la red (lo ejecuta wifiTick() tras el guard del TFT). Lo usa el control remoto por el puerto serie.
 void wifiRequestDisconnect() {
+  remoteWifiRetryPending = false;
+  remoteWifiTrying = false;
   wifiDisconnectReq = true;
 }
 

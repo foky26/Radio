@@ -303,10 +303,21 @@ const wefaxCanvas = $("wefaxCanvas");
 const wefaxCtx = wefaxCanvas.getContext("2d");
 let wefaxW = 320, wefaxH = 196;
 let wefaxImgData = wefaxCtx.createImageData(wefaxW, wefaxH);
+let wefaxTopRow = 0, wefaxMaxRow = -1, wefaxTargetTrim = 0;
+let wefaxRowTrim = new Float32Array(wefaxH);
+let wefaxRowRem = new Float32Array(wefaxH);
+let wefaxRowHas = new Uint8Array(wefaxH);
+
 function wefaxClear() {
   wefaxImgData.data.fill(0);
   for (let i = 3; i < wefaxImgData.data.length; i += 4) wefaxImgData.data[i] = 255;
   wefaxCtx.putImageData(wefaxImgData, 0, 0);
+  wefaxTopRow = 0;
+  wefaxMaxRow = -1;
+  wefaxTargetTrim = 0;
+  wefaxRowTrim.fill(0);
+  wefaxRowRem.fill(0);
+  wefaxRowHas.fill(0);
 }
 function wefaxEnsureCanvas(w, h) {
   if (w <= 0 || h <= 0 || w > 640 || h > 512) return;
@@ -316,9 +327,100 @@ function wefaxEnsureCanvas(w, h) {
   wefaxCanvas.height = h;
   wefaxCanvas.style.aspectRatio = w + " / " + h;
   wefaxImgData = wefaxCtx.createImageData(w, h);
+  wefaxRowTrim = new Float32Array(h);
+  wefaxRowRem = new Float32Array(h);
+  wefaxRowHas = new Uint8Array(h);
   wefaxClear();
 }
-function wefaxRenderRow(y, hex) {
+function wefaxShiftRowBuf(y, dx) {
+  if (dx === 0 || y < 0 || y >= wefaxH) return;
+  const data = wefaxImgData.data;
+  const base = y * wefaxW * 4;
+  let sum = 0;
+  for (let x = 0; x < wefaxW; x++) sum += data[base + x * 4];
+  const fill = (sum / wefaxW) | 0;
+  if (dx >= wefaxW || dx <= -wefaxW) {
+    for (let x = 0; x < wefaxW; x++) {
+      const i = base + x * 4;
+      data[i] = data[i + 1] = data[i + 2] = fill;
+      data[i + 3] = 255;
+    }
+    return;
+  }
+  const rowBytes = wefaxW * 4;
+  if (dx > 0) {
+    const off = dx * 4;
+    data.copyWithin(base + off, base, base + rowBytes - off);
+    for (let x = 0; x < dx; x++) {
+      const i = base + x * 4;
+      data[i] = data[i + 1] = data[i + 2] = fill;
+      data[i + 3] = 255;
+    }
+  } else {
+    const left = -dx;
+    const off = left * 4;
+    data.copyWithin(base, base + off, base + rowBytes);
+    for (let x = wefaxW - left; x < wefaxW; x++) {
+      const i = base + x * 4;
+      data[i] = data[i + 1] = data[i + 2] = fill;
+      data[i + 3] = 255;
+    }
+  }
+}
+function wefaxApplySlantToRow(y, targetTrim) {
+  const ageRows = wefaxMaxRow - (wefaxTopRow + y);
+  if (ageRows <= 0) {
+    wefaxRowTrim[y] = targetTrim;
+    return false;
+  }
+  const dPpm = targetTrim - wefaxRowTrim[y];
+  wefaxRowTrim[y] = targetTrim;
+  if (dPpm === 0) return false;
+  wefaxRowRem[y] += 2.3 * dPpm * 1e-6 * ageRows * wefaxW / 0.4;
+  const r = wefaxRowRem[y];
+  const dx = r >= 0 ? Math.floor(r + 0.5) : Math.ceil(r - 0.5);
+  if (dx !== 0) {
+    wefaxShiftRowBuf(y, dx);
+    wefaxRowRem[y] -= dx;
+    return true;
+  }
+  return false;
+}
+function wefaxApplySlant(targetTrim, maxRow, topRow) {
+  if (!Number.isFinite(targetTrim) || isNaN(maxRow) || isNaN(topRow)) return;
+  wefaxTargetTrim = targetTrim;
+  wefaxMaxRow = maxRow;
+  wefaxTopRow = topRow;
+  let minY = wefaxH, maxY = -1;
+  for (let y = 0; y < wefaxH; y++) {
+    if (!wefaxRowHas[y]) continue;
+    if (wefaxApplySlantToRow(y, targetTrim)) {
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxY >= minY) {
+    wefaxCtx.putImageData(wefaxImgData, 0, 0, 0, minY, wefaxW, maxY - minY + 1);
+  }
+}
+function wefaxWrapColumns(dx) {
+  const shift = ((dx % wefaxW) + wefaxW) % wefaxW;
+  if (shift === 0) return;
+  const data = wefaxImgData.data;
+  const tmp = new Uint8Array(wefaxW);
+  for (let y = 0; y < wefaxH; y++) {
+    const base = y * wefaxW * 4;
+    for (let x = 0; x < wefaxW; x++) tmp[x] = data[base + x * 4];
+    for (let x = 0; x < wefaxW; x++) {
+      const i = base + ((x + shift) % wefaxW) * 4;
+      data[i] = data[i + 1] = data[i + 2] = tmp[x];
+      data[i + 3] = 255;
+    }
+    wefaxRowRem[y] = 0;
+  }
+  wefaxCtx.putImageData(wefaxImgData, 0, 0);
+}
+function wefaxRenderRow(y, hex, rowTrim) {
   if (!wefaxImgData || y < 0 || y >= wefaxH || hex.length < wefaxW * 2) return;
   const data = wefaxImgData.data;
   const base = y * wefaxW * 4;
@@ -329,8 +431,13 @@ function wefaxRenderRow(y, hex) {
     data[i] = data[i + 1] = data[i + 2] = q;
     data[i + 3] = 255;
   }
-  // Repaint only the affected row. Repeated LN messages replace it after
-  // the firmware applies a slant correction to an already received row.
+  const tr = Number.isFinite(rowTrim) ? rowTrim : wefaxTargetTrim;
+  wefaxRowHas[y] = 1;
+  wefaxRowTrim[y] = tr;
+  wefaxRowRem[y] = 0;
+  if (wefaxTopRow + y > wefaxMaxRow) wefaxMaxRow = wefaxTopRow + y;
+  if (tr !== wefaxTargetTrim) wefaxApplySlantToRow(y, wefaxTargetTrim);
+  // Repaint only the affected row.
   wefaxCtx.putImageData(wefaxImgData, 0, 0, 0, y, wefaxW, 1);
 }
 
@@ -445,14 +552,39 @@ function handleLine(raw) {
     const h = parseInt(p[1], 10) || 0;
     if (w > 0 && h > 0) {
       wefaxEnsureCanvas(w, h);
+      if (p.length >= 3) {
+        const tr = parseFloat(p[2]);
+        if (Number.isFinite(tr)) wefaxTargetTrim = tr;
+      }
+      if (p.length >= 4) {
+        const top = parseInt(p[3], 10);
+        if (!isNaN(top)) wefaxTopRow = top;
+      }
+      if (p.length >= 5) {
+        const mx = parseInt(p[4], 10);
+        if (!isNaN(mx)) wefaxMaxRow = mx;
+      }
       $("wefaxInfo").textContent = `WeFax · ${w}×${h}`;
     }
+  } else if (line.startsWith("@WEFAX SL ")) {
+    const p = line.slice(10).trim().split(/\s+/);
+    if (p.length >= 3) {
+      wefaxApplySlant(parseFloat(p[0]), parseInt(p[1], 10), parseInt(p[2], 10));
+    }
+  } else if (line.startsWith("@WEFAX WR ")) {
+    const dx = parseInt(line.slice(10).trim(), 10);
+    if (!isNaN(dx) && dx !== 0) wefaxWrapColumns(dx);
   } else if (line.startsWith("@WEFAX LN ")) {
-    const rest = line.slice(10);
-    const sp = rest.indexOf(" ");
-    if (sp > 0) {
-      const y = parseInt(rest.slice(0, sp), 10);
-      if (!isNaN(y)) wefaxRenderRow(y, rest.slice(sp + 1));
+    const p = line.slice(10).trim().split(/\s+/);
+    if (p.length >= 2) {
+      const y = parseInt(p[0], 10);
+      if (!isNaN(y)) {
+        if (p.length >= 3) {
+          wefaxRenderRow(y, p[2], parseFloat(p[1]));
+        } else {
+          wefaxRenderRow(y, p[1], wefaxTargetTrim);
+        }
+      }
     }
   } else if (line.startsWith("@WEFAX UP")) {
     // The receiver has scrolled its image by one line; keep the browser canvas aligned.
@@ -461,6 +593,13 @@ function handleLine(raw) {
     wefaxImgData.data.fill(0, rowBytes * (wefaxH - 1));
     for (let i = rowBytes * (wefaxH - 1) + 3; i < wefaxImgData.data.length; i += 4)
       wefaxImgData.data[i] = 255;
+    wefaxRowTrim.copyWithin(0, 1);
+    wefaxRowRem.copyWithin(0, 1);
+    wefaxRowHas.copyWithin(0, 1);
+    wefaxRowTrim[wefaxH - 1] = wefaxTargetTrim;
+    wefaxRowRem[wefaxH - 1] = 0;
+    wefaxRowHas[wefaxH - 1] = 0;
+    wefaxTopRow++;
     wefaxCtx.putImageData(wefaxImgData, 0, 0);
   } else if (line.startsWith("@WEFAX CLR")) {
     wefaxClear();
@@ -511,7 +650,7 @@ function wsConnect() {
       handleLine(rxBuf.slice(0, i));
       rxBuf = rxBuf.slice(i + 1);
     }
-    if (rxBuf.length > 4000) rxBuf = rxBuf.slice(-400);
+    if (rxBuf.length > 4000) rxBuf = rxBuf.slice(-4000);
   };
   ws.onclose = () => {
     connected = false; helloOk = false; silent = false;
