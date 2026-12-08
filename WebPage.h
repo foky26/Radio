@@ -195,47 +195,46 @@ summary { cursor: pointer; color: var(--dim); }
       </section>
 
       <section aria-label="Decodificadores">
-        <details id="decoderPanel">
-          <summary>DECODERS · RTTY / CW / SSTV / WEFAX</summary>
-        <div class="row">
-          <button id="decRtty">RTTY</button>
-          <button id="decCw">CW</button>
-          <button id="decSstv">SSTV</button>
-          <button id="decWefax">WEFAX</button>
-          <button id="decStop" class="stop">Parar</button>
-          <span id="decInfo" style="color:var(--dim)"></span>
-        </div>
-        <div class="row" id="rowCw" hidden>
-          <label>Tono CW</label>
-          <button id="pm10">−10</button><input type="number" id="pitch" min="300" max="1500" step="10" style="width:90px"><button id="pp10">+10</button>
-          <button id="pSet">Aplicar</button>
-        </div>
-        <div class="row" id="rowRtty" hidden>
-          <label>Tono bajo</label>
-          <button id="lm10">−10</button><input type="number" id="low" min="330" max="2900" step="10" style="width:90px"><button id="lp10">+10</button>
-          <button id="lSet">Aplicar</button>
-        </div>
-
-        <div id="rowSstv" hidden>
-          <canvas id="sstvCanvas" class="sstv-canvas" width="320" height="240"></canvas>
-          <div id="sstvInfo" class="sstv-info"></div>
-          <div class="row" style="margin-top:6px">
-            <button id="sstvReset">Borrar imagen</button>
+        <h2>Decodificadores</h2>
+        <details id="textDecoderPanel">
+          <summary>DECODIFICADORES DE TEXTO · RTTY / CW</summary>
+          <div class="row" style="margin-top:8px">
+            <button id="decRtty">RTTY</button><button id="decCw">CW</button>
+            <button id="textStop" class="stop">Parar</button><span id="textDecInfo" class="hint"></span>
           </div>
-        </div>
-
-        <div id="rowWefax" hidden>
-          <canvas id="wefaxCanvas" class="wefax-canvas" width="320" height="196"></canvas>
-          <div id="wefaxInfo" class="sstv-info">WeFax · esperando imagen</div>
-        </div>
-
-        <div id="termSection">
-          <div id="term" aria-live="polite"></div>
-          <div class="row">
-            <button id="termClear">Borrar</button>
-            <button id="termSave">Guardar .txt</button>
+          <div class="row" id="rowCw" hidden>
+            <label>Tono CW</label><button id="pm10">−10</button><input type="number" id="pitch" min="300" max="1500" step="10" style="width:90px"><button id="pp10">+10</button><button id="pSet">Aplicar</button>
           </div>
-        </div>
+          <div class="row" id="rowRtty" hidden>
+            <label>Tono bajo</label><button id="lm10">−10</button><input type="number" id="low" min="330" max="2900" step="10" style="width:90px"><button id="lp10">+10</button><button id="lSet">Aplicar</button>
+          </div>
+          <div id="termSection">
+            <div id="term" aria-live="polite"></div>
+            <div class="row"><button id="termClear">Borrar</button><button id="termSave">Guardar .txt</button></div>
+          </div>
+        </details>
+        <details id="sstvPanel">
+          <summary>DECODIFICADOR SSTV · IMAGEN</summary>
+          <div class="row" style="margin-top:8px">
+            <button id="decSstv">Iniciar SSTV</button><button id="sstvStop" class="stop">Parar</button><span id="sstvInfo" class="sstv-info"></span>
+          </div>
+          <div id="rowSstv" hidden>
+            <canvas id="sstvCanvas" class="sstv-canvas" width="320" height="240"></canvas>
+            <div class="row" style="margin-top:6px"><button id="sstvMode">AUTO</button><button id="sstvReset">RESET</button></div>
+          </div>
+        </details>
+        <details id="wefaxPanel">
+          <summary>DECODIFICADOR WEFAX · IMAGEN</summary>
+          <div class="row" style="margin-top:8px">
+            <button id="decWefax">Iniciar WeFax</button><button id="wefaxStop" class="stop">Parar</button><span id="wefaxInfo" class="sstv-info">WeFax · esperando imagen</span>
+          </div>
+          <div id="rowWefax" hidden>
+            <canvas id="wefaxCanvas" class="wefax-canvas" width="320" height="196"></canvas>
+            <div class="row" style="margin-top:6px">
+              <button id="wfxAuto">AUTO</button><button id="wfxLpm">120 LPM</button><button id="wfxIoc">IOC 576</button><button id="wfxStart">START</button><button id="wfxClear">CLR</button>
+            </div>
+            <div class="hint">Durante la recepción, toca o arrastra sobre la imagen para ajustar la fase. Con la recepción parada, arrastra para desplazar horizontalmente la imagen (WRAP). El ajuste SL sigue realizándose con el rotary de la radio.</div>
+          </div>
         </details>
       </section>
     </aside>
@@ -537,6 +536,8 @@ function handleLine(raw) {
     info += ` · ${freq} Hz · Nivel ${peak}`;
     if (fin) info += " · COMPLETA";
     $("sstvInfo").textContent = info;
+    const preferNames = ["AUTO", "M1", "M2", "S1", "S2", "R36"];
+    $("sstvMode").textContent = preferNames[+p[7] || 0] || "AUTO";
   } else if (line.startsWith("@SSTV LN ")) {
     const rest = line.slice(9);
     const sp = rest.indexOf(" ");
@@ -566,6 +567,19 @@ function handleLine(raw) {
       }
       $("wefaxInfo").textContent = `WeFax · ${w}×${h}`;
     }
+  } else if (line.startsWith("@WEFAX CTL ")) {
+    const p = line.slice(11).trim().split(/\s+/);
+    const auto = p[0] === "1", lpm = Number(p[1]) || 120, ioc = Number(p[2]) || 576;
+    const receiving = p[3] === "1", stopped = p[4] === "1", phasing = p[5] === "1";
+    $("wfxAuto").textContent = auto ? "AUTO" : "MAN";
+    $("wfxAuto").classList.toggle("on", auto);
+    $("wfxLpm").textContent = lpm + " LPM";
+    $("wfxIoc").textContent = "IOC " + ioc;
+    $("wfxStart").textContent = receiving ? "STOP" : "START";
+    $("wfxStart").classList.toggle("on", receiving);
+    wefaxCanvas.dataset.stopped = stopped ? "1" : "0";
+    wefaxCanvas.dataset.phase = phasing ? "1" : "0";
+    $("wefaxInfo").textContent = `WeFax · ${auto ? "AUTO" : "MAN"} · ${lpm} LPM · IOC ${ioc}`;
   } else if (line.startsWith("@WEFAX SL ")) {
     const p = line.slice(10).trim().split(/\s+/);
     if (p.length >= 3) {
@@ -605,7 +619,10 @@ function handleLine(raw) {
     wefaxClear();
     $("wefaxInfo").textContent = "WeFax · imagen borrada";
   } else if (line.startsWith("@TXT ")) {
-    termAppend(unescapeText(line.slice(5)));
+    // Protocol: @TXT <kind> <escaped text>; discard the RTTY/CW kind tag.
+    const kind = line.charAt(5);
+    if ((kind === "R" || kind === "C") && line.charAt(6) === " ")
+      termAppend(unescapeText(line.slice(7)));
   } else if (line.startsWith("@RDS ")) {
     rdsUpdate(line[5], unescapeText(line.slice(7)));
   } else if (line.startsWith("@CLR")) {
@@ -752,26 +769,26 @@ function render() {
   });
   $("busyNote").classList.toggle("show", has && busy && !inDec);
   const d = Number(st.dec || 0);
-  if (d > 0) $("decoderPanel").open = true;
-  $("decRtty").disabled = lock && !d; $("decCw").disabled = lock && !d; $("decSstv").disabled = lock && !d;
-  // WeFax is deliberately not restricted by modulation, FM state or radio busy flag.
-  $("decWefax").disabled = (d === 4);
+  if (d === 1 || d === 2) $("textDecoderPanel").open = true;
+  if (d === 3) $("sstvPanel").open = true;
+  if (d === 4) $("wefaxPanel").open = true;
+  $("decRtty").disabled = d > 0 && d !== 1;
+  $("decCw").disabled = d > 0 && d !== 2;
+  $("decSstv").disabled = d > 0 && d !== 3;
+  $("decWefax").disabled = d > 0 && d !== 4;
   $("decRtty").classList.toggle("on", d === 1);
   $("decCw").classList.toggle("on", d === 2);
   $("decSstv").classList.toggle("on", d === 3);
   $("decWefax").classList.toggle("on", d === 4);
-  $("decStop").disabled = !d;
+  $("textStop").disabled = !(d === 1 || d === 2);
+  $("sstvStop").disabled = d !== 3;
+  $("wefaxStop").disabled = d !== 4;
   $("rowCw").hidden = d !== 2;
   $("rowRtty").hidden = d !== 1;
   $("rowSstv").hidden = d !== 3;
   $("rowWefax").hidden = d !== 4;
-  $("termSection").style.display = (d === 3 || d === 4) ? "none" : "";
-  $("decInfo").textContent =
-    d === 2 ? (st.wpm ? st.wpm + " WPM" : "") :
-    d === 1 ? "" :
-    d === 3 ? "SSTV" :
-    d === 4 ? "WeFax" :
-    (has ? "Cerrados" : "");
+  $("termSection").style.display = (d === 1 || d === 2) ? "" : "none";
+  $("textDecInfo").textContent = d === 1 ? "RTTY" : d === 2 ? (st.wpm ? st.wpm + " WPM" : "CW") : "Cerrado";
   if (d === 2 && document.activeElement !== $("pitch")) $("pitch").value = st.pitch || "";
   if (d === 1 && document.activeElement !== $("low")) $("low").value = st.low || "";
 }
@@ -811,9 +828,17 @@ function build() {
   $("decRtty").onclick = () => send("DEC RTTY");
   $("decCw").onclick = () => send("DEC CW");
   $("decSstv").onclick = () => { sstvClear(); send("DEC SSTV"); };
+  $("sstvStop").onclick = () => send("DEC OFF");
   $("decWefax").onclick = () => { wefaxClear(); $("wefaxInfo").textContent = "WeFax · esperando imagen"; send("DEC WEFAX"); };
-  $("decStop").onclick = () => send("DEC OFF");
+  $("wefaxStop").onclick = () => send("DEC OFF");
+  $("textStop").onclick = () => send("DEC OFF");
+  $("sstvMode").onclick = () => send("SSTVMODE");
   $("sstvReset").onclick = () => { sstvClear(); send("SSTVRESET"); };
+  $("wfxAuto").onclick = () => send("WFX AUTO");
+  $("wfxLpm").onclick = () => send("WFX LPM");
+  $("wfxIoc").onclick = () => send("WFX IOC");
+  $("wfxStart").onclick = () => send("WFX START");
+  $("wfxClear").onclick = () => { wefaxClear(); send("WFX CLR"); };
   $("pm10").onclick = () => { $("pitch").value = Math.max(300, Number($("pitch").value || 700) - 10); send("PITCH " + $("pitch").value); };
   $("pp10").onclick = () => { $("pitch").value = Math.min(1500, Number($("pitch").value || 700) + 10); send("PITCH " + $("pitch").value); };
   $("pSet").onclick = () => send("PITCH " + $("pitch").value);
@@ -827,6 +852,40 @@ function build() {
     a.download = "decodificado-" + new Date().toISOString().replace(/[:.]/g, "-") + ".txt";
     a.click(); URL.revokeObjectURL(a.href);
   };
+
+  // Mirror the TFT touch gestures on the WeFax canvas; SL remains on the physical rotary.
+  let wfxPointerDown = false, wfxLastX = 0, wfxDragAccum = 0, wfxLastSend = 0;
+  function wfxCanvasX(ev) {
+    const r = wefaxCanvas.getBoundingClientRect();
+    return Math.max(0, Math.min(319, Math.round((ev.clientX - r.left) * 320 / r.width)));
+  }
+  wefaxCanvas.addEventListener("pointerdown", ev => {
+    if (Number(st.dec || 0) !== 4) return;
+    wfxPointerDown = true; wfxLastX = wfxCanvasX(ev); wfxDragAccum = 0;
+    wefaxCanvas.setPointerCapture(ev.pointerId);
+    if (wefaxCanvas.dataset.stopped !== "1" &&
+        (wefaxCanvas.dataset.phase === "1" || $("wfxStart").textContent === "STOP"))
+      send("WFX PHASE " + wfxLastX);
+  });
+  wefaxCanvas.addEventListener("pointermove", ev => {
+    if (!wfxPointerDown || Number(st.dec || 0) !== 4) return;
+    const x = wfxCanvasX(ev), dx = x - wfxLastX; wfxLastX = x;
+    if (wefaxCanvas.dataset.stopped === "1") {
+      wfxDragAccum += dx;
+      const now = Date.now();
+      if (Math.abs(wfxDragAccum) >= 2 && now - wfxLastSend >= 80) {
+        send("WFX WRAP " + wfxDragAccum); wfxDragAccum = 0; wfxLastSend = now;
+      }
+    } else if ((wefaxCanvas.dataset.phase === "1" || $("wfxStart").textContent === "STOP") && Math.abs(dx) >= 2) {
+      send("WFX PHASE " + x);
+    }
+  });
+  const wfxPointerEnd = () => {
+    if (wfxPointerDown && wfxDragAccum && wefaxCanvas.dataset.stopped === "1") send("WFX WRAP " + wfxDragAccum);
+    wfxPointerDown = false; wfxDragAccum = 0;
+  };
+  wefaxCanvas.addEventListener("pointerup", wfxPointerEnd);
+  wefaxCanvas.addEventListener("pointercancel", wfxPointerEnd);
   render();
 }
 
