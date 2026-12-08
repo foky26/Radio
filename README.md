@@ -1,10 +1,18 @@
 # ATS25 -- ESP32 / SI4732-SI4735 Multiband DSP Receiver
 
-Firmware for an ESP32-based multiband receiver using the Silicon Labs
-**Si4732 / Si4735** radio IC, a colour TFT touchscreen and a rotary
+Firmware for the **ATS25 radio**, based on an ESP32 and the Silicon Labs
+**Si4732 / Si4735** receiver IC, with a colour TFT touchscreen and rotary
 encoder. This project is derived from the **V5.2b firmware family by
-Antonino Russo (IU4ALH)** and extends the original receiver interface
-with integrated digital-mode decoders and Wi-Fi/web control.
+Antonino Russo (IU4ALH)** and extends the radio with integrated digital-mode
+decoders and a Wi-Fi web-control interface.
+
+**ATS25 compatibility:** this firmware is intended for the ATS25 hardware
+configuration described in this README and in the source code. It adds
+remote operation from a web browser on the same Wi-Fi network. In particular,
+the web interface gives direct access to the **SSTV and WeFAX decoders**:
+you can start and control reception and watch the received images appear
+progressively in the browser, without having to look only at the radio's TFT.
+RTTY and CW decoded text are also available from the web interface.
 
 > **Important:** this is a community modification, not an official
 > release from IU4ALH. Hardware variants sold as ATS25/ATS25+ are not
@@ -17,7 +25,10 @@ with integrated digital-mode decoders and Wi-Fi/web control.
 The sketch combines a conventional multiband DSP radio user interface
 with a set of receive-only digital communications tools. The receiver
 can be operated locally from the touchscreen and rotary encoder, or
-remotely from a browser over Wi-Fi.
+remotely from a browser over Wi-Fi. A key feature is that the browser
+does not just provide radio controls: it also displays the images decoded
+by the **SSTV and WeFAX** modules as they are received. RTTY and CW
+decoded text can also be monitored remotely.
 
 The firmware is intended for the **ESP32 WROOM-32** configuration
 described in the source code, with a **2.8-inch 240 × 320 TFT using an
