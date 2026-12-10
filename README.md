@@ -15,7 +15,7 @@ progressively in the browser, without having to look only at the radio's TFT.
 RTTY and CW decoded text are also available from the web interface.
 
 > **Important:** this is a community modification, not an official
-> release from IU4ALH. Hardware variants sold as ATS25/ATS25+ are not
+> release. Hardware variants sold as ATS25/ATS25+ are not
 > all identical. Check your board, display, wiring and Si47xx variant
 > before flashing. Keep a working copy of the original firmware so that
 > you can restore it.
