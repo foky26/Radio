@@ -5830,14 +5830,16 @@ void remoteExecute(char *line) {
 
   if (remoteEq(cmd, "VOL")) {
     if (val < 0 || val > 63) { remoteReply("ERR", "range"); return; }
-    currentVOL = (int)val;
-    if (remoteDecoder) {
-      previousVOL = currentVOL;
-      si4735.setVolume(currentVOL);
+    currentVOL  = (int)val;
+    previousVOL = currentVOL;             // evita que el loop() lo reaplique al salir de WiFi o de un menú
+    si4735.setVolume(currentVOL);         // aplica al chip inmediatamente
+    if (!remoteDecoder) {
+      if (RETRObut) drawRetroVol();
+      else FreqDispl();
     }
     remoteReply("OK", "VOL");
     return;
-  }
+}
   if (remoteEq(cmd, "MUTE")) {
     Mutestat = (val != 0);
     si4735.setAudioMute(Mutestat ? audioMuteOn : audioMuteOff);
